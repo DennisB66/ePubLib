@@ -255,8 +255,10 @@ def test_pdf_upload(client, tmp_path):
     assert cover[:3] == b"\xff\xd8\xff"  # a JPEG of the first page
     resp = client.get(f"/api/books/{book['id']}/file")
     assert resp.mimetype == "application/pdf" and resp.data[:5] == b"%PDF-"
+    resp.close()
     resp = client.get(f"/api/books/{book['id']}/download")
     assert "A Paper.pdf" in resp.headers["Content-Disposition"]
+    resp.close()  # Windows can't rename a file that is still open
     # Editing renames the file and keeps it a .pdf
     client.patch(f"/api/books/{book['id']}", json={"title": "Better Title"})
     assert os.listdir(tmp_path / "books") == ["Smith, Ann (2019) Better Title.pdf"]

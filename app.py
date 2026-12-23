@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, abort, g, jsonify, redirect, request, send_from_directory, session
@@ -252,7 +253,8 @@ def create_app(data_dir=None):
     # A changed password logs everyone out, because the cookie holds a fingerprint of it.
     password_tag = hashlib.sha256(("epublib:" + password).encode()).hexdigest()[:16]
 
-    with sqlite3.connect(db_path) as conn:
+    # closing(): sqlite3's own 'with' commits but leaves the file open (and locked on Windows).
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.executescript(SCHEMA)
         # Categories used by books (also those from before categories were managed) are in the list.
         conn.execute("INSERT OR IGNORE INTO categories (name) SELECT DISTINCT category FROM books WHERE category != ''")
