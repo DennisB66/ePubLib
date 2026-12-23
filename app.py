@@ -18,12 +18,16 @@ import threading
 import time
 import uuid
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, abort, g, jsonify, redirect, request, send_from_directory, session
 
 from epub_meta import EpubError, read_epub
+from naming import book_base_name, file_ext, last_first, unique_file_name
 import updater
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def read_pdf(path):
@@ -42,10 +46,9 @@ FORMATS = {
 }
 
 
-def file_ext(file_name):
-    return os.path.splitext(file_name)[1].lower()
+def mimetype(file_name):
+    return FORMATS[file_ext(file_name)][0]
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS categories (
@@ -81,88 +84,35 @@ SORTS = {
     "rating": "rating {order}, title COLLATE NOCASE",
     "todo_added_at": "todo_added_at {order}",
 }
+DATA_FILES = ("library.db", "library.db-journal", "secret_key")
 
 
-INVALID_CHARS = '\\/:*?"<>|'
-RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *("COM%d" % i for i in range(1, 10)), *("LPT%d" % i for i in range(1, 10))}
+def now_iso():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-NAME_PARTICLES = {"van", "von", "der", "den", "de", "del", "della", "di", "da", "du", "le", "la", "ten", "ter", "te", "'t", "op", "het", "in"}
-NAME_SUFFIXES = {"jr", "jr.", "sr", "sr.", "ii", "iii", "iv"}
+def clean_name(value):
+    return " ".join(str(value or "").split())
 
 
-def last_first(author):
-    """'Jan van der Berg' -> 'Berg (van der), Jan'. Several authors joined by '&' are each turned around.
-
-    Lowercase name prefixes (van, der, de...) go in brackets after the last name, Dutch style.
-    A capitalised one, as in 'Ursula K. Le Guin', is part of the last name. A name that already
-    holds a comma ('Herbert, Frank', 'Berg, Jan van der') keeps its order, and a single word
-    ('Homer') is kept as it is.
-    """
-    def fmt(last, prefix, first):
-        text = " ".join(last) + (" (%s)" % " ".join(prefix) if prefix else "")
-        return text + (", " + " ".join(first) if first else "")
-
-    out = []
-    for name in author.split("&"):
-        name = " ".join(name.split())
-        if not name:
-            continue
-        if "," in name:
-            last, first = (p.split() for p in name.split(",", 1))
-            prefix = []
-            while len(last) > 1 and last[0] in NAME_PARTICLES:      # 'van der Berg, Jan'
-                prefix.append(last.pop(0))
-            tail = []
-            while len(first) > 1 and first[-1] in NAME_PARTICLES:   # 'Berg, Jan van der'
-                tail.insert(0, first.pop())
-            out.append(fmt(last, prefix + tail, first))
-            continue
-        words = name.split()
-        suffix = []
-        while len(words) > 2 and words[-1].lower() in NAME_SUFFIXES:
-            suffix.insert(0, words.pop())
-        if len(words) < 2:
-            out.append(" ".join(words + suffix))
-            continue
-        i = len(words) - 1
-        while i > 1 and words[i - 1].lower() in NAME_PARTICLES:
-            i -= 1
-        particles = words[i:-1]
-        prefix = [w for w in particles if w in NAME_PARTICLES]
-        last = [w for w in particles if w not in NAME_PARTICLES] + words[-1:]
-        out.append(fmt(last, prefix, words[:i] + suffix))
-    return " & ".join(out)
+def existing_category(conn, value):
+    """The managed category with this name (ignoring capitals and spaces), or None."""
+    value = clean_name(value)
+    if not value:
+        return None
+    row = conn.execute("SELECT name FROM categories WHERE name = ?", (value,)).fetchone()
+    return row[0] if row else None
 
 
-def book_base_name(author, pub_date, title):
-    """'<last name>, <first name> (<year>) <title>', made safe for Windows file names.
-
-    The year part is left out when the publication date is unknown.
-    """
-    def clean(text):
-        text = "".join(" " if c in INVALID_CHARS or ord(c) < 32 else c for c in text or "")
-        return " ".join(text.split())
-    author = clean(last_first(author or "")) or "Unknown author"
-    year = (pub_date or "")[:4]
-    name = author + (" (%s)" % year if year.isdigit() else "") + " " + (clean(title) or "Untitled")
-    name = name[:150].rstrip(" .")
-    if name.upper() in RESERVED_NAMES:
-        name += "_"
-    return name
+def json_body():
+    return request.get_json(silent=True) or {}
 
 
-def unique_file_name(folder, base, current=None, ext=".epub"):
-    """Return base + ext, adding ' (2)', ' (3)'... if another file already has that name."""
-    n = 1
-    while True:
-        candidate = base + (" (%d)" % n if n > 1 else "") + ext
-        if candidate == current or not os.path.exists(os.path.join(folder, candidate)):
-            return candidate
-        # Windows file names are case-insensitive, so compare that way too.
-        if current and candidate.lower() == current.lower():
-            return candidate
-        n += 1
+def format_filter(fmt):
+    """SQL condition and arguments for ?format=epub or ?format=pdf; any other value means all books."""
+    if "." + fmt in FORMATS:
+        return "lower(file_name) LIKE ?", ["%." + fmt]
+    return None, []
 
 
 def rename_book_file(conn, books_dir, book):
@@ -177,11 +127,29 @@ def rename_book_file(conn, books_dir, book):
     conn.commit()
 
 
-def now_iso():
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+def book_json(row):
+    d = dict(row)
+    d["has_cover"] = bool(d.pop("cover_name"))
+    d["in_todo"] = bool(d["in_todo"])
+    d["todo_done"] = bool(d["todo_done"])
+    d["author_display"] = last_first(d["author"])
+    d["format"] = file_ext(d.pop("file_name")).lstrip(".")
+    del d["sha256"]
+    return d
 
 
-DATA_FILES = ("library.db", "library.db-journal", "secret_key")
+# ----- Folders and start-up -----
+
+@dataclass
+class Folders:
+    data: str
+    books: str
+    covers: str
+    deleted: str
+
+    @property
+    def db_path(self):
+        return os.path.join(self.data, "library.db")
 
 
 def move_into_data_folder(root_dir, data_dir):
@@ -203,8 +171,7 @@ def move_into_data_folder(root_dir, data_dir):
     print("ePubLib: moved the database and login key into %s" % data_dir, flush=True)
 
 
-def create_app(data_dir=None):
-    app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
+def resolve_folders(data_dir=None):
     data_dir = data_dir or os.environ.get("EPUBLIB_DATA")
     if data_dir:
         data_dir = root_dir = os.path.abspath(data_dir)
@@ -216,18 +183,51 @@ def create_app(data_dir=None):
         move_into_data_folder(root_dir, data_dir)
     # The book files, covers and deleted books can each be kept somewhere else (for example
     # another folder on the NAS) with these settings.
-    books_dir = os.path.abspath(os.environ.get("EPUBLIB_BOOKS_DIR") or os.path.join(root_dir, "books"))
-    covers_dir = os.path.abspath(os.environ.get("EPUBLIB_COVERS_DIR") or os.path.join(root_dir, "covers"))
-    deleted_dir = os.path.abspath(os.environ.get("EPUBLIB_DELETED_DIR") or os.path.join(root_dir, "deleted"))
-    db_path = os.path.join(data_dir, "library.db")
-    for d in (data_dir, books_dir, covers_dir):
+    def folder(env, name):
+        return os.path.abspath(os.environ.get(env) or os.path.join(root_dir, name))
+    folders = Folders(data_dir, folder("EPUBLIB_BOOKS_DIR", "books"), folder("EPUBLIB_COVERS_DIR", "covers"),
+                      folder("EPUBLIB_DELETED_DIR", "deleted"))
+    for d in (folders.data, folders.books, folders.covers):
         os.makedirs(d, exist_ok=True)
-    app.config.update(BOOKS_DIR=books_dir, COVERS_DIR=covers_dir, DELETED_DIR=deleted_dir)
     print("ePubLib folders - data: %s | books: %s | covers: %s | deleted: %s"
-          % (data_dir, books_dir, covers_dir, deleted_dir), flush=True)
-    app.config.update(DATA_DIR=data_dir, MAX_CONTENT_LENGTH=1024 * 1024 * 1024)
+          % (folders.data, folders.books, folders.covers, folders.deleted), flush=True)
+    return folders
 
-    # ----- Password (optional) -----
+
+def load_secret_key(data_dir):
+    """The key that signs the login cookie is made once and kept in the data folder."""
+    key_file = os.path.join(data_dir, "secret_key")
+    if not os.path.exists(key_file):
+        with open(key_file, "w") as fh:
+            fh.write(secrets.token_hex(32))
+    with open(key_file) as fh:
+        return fh.read().strip()
+
+
+def init_database(folders):
+    # closing(): sqlite3's own 'with' commits but leaves the file open (and locked on Windows).
+    with closing(sqlite3.connect(folders.db_path)) as conn, conn:
+        conn.executescript(SCHEMA)
+        # Categories used by books (also those from before categories were managed) are in the list.
+        conn.execute("INSERT OR IGNORE INTO categories (name) SELECT DISTINCT category FROM books WHERE category != ''")
+        # Bring files added by earlier versions in line with the naming format.
+        conn.row_factory = sqlite3.Row
+        books = conn.execute("SELECT * FROM books").fetchall()
+        for book in books:
+            rename_book_file(conn, folders.books, book)
+        # Warn (but change nothing) when book files can't be found, e.g. after a folder moved.
+        missing = sum(not os.path.exists(os.path.join(folders.books, b["file_name"])) for b in books)
+        if missing:
+            print("ePubLib WARNING: %d of %d book files are not in %s. Check the books folder setting."
+                  % (missing, len(books), folders.books), flush=True)
+
+
+def create_app(data_dir=None):
+    folders = resolve_folders(data_dir)
+    app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
+    app.config.update(BOOKS_DIR=folders.books, COVERS_DIR=folders.covers, DELETED_DIR=folders.deleted,
+                      DATA_DIR=folders.data, MAX_CONTENT_LENGTH=1024 * 1024 * 1024)
+
     # Set EPUBLIB_PASSWORD to require a password. On the PC it is normally left unset; in the
     # Docker container (Synology) the app refuses to start without one.
     password = os.environ.get("EPUBLIB_PASSWORD", "")
@@ -235,13 +235,7 @@ def create_app(data_dir=None):
         raise SystemExit("ePubLib: set EPUBLIB_PASSWORD (in docker-compose.yml) before starting the app.")
     # "Open in app" opens the book on the machine running the app, which is useless on a NAS.
     open_in_app_enabled = os.environ.get("EPUBLIB_OPEN_IN_APP", "1") != "0"
-    # The key that signs the login cookie is made once and kept in the library folder.
-    key_file = os.path.join(data_dir, "secret_key")
-    if not os.path.exists(key_file):
-        with open(key_file, "w") as fh:
-            fh.write(secrets.token_hex(32))
-    with open(key_file) as fh:
-        app.secret_key = fh.read().strip()
+    app.secret_key = load_secret_key(folders.data)
     app.config.update(
         # Browsers share cookies between all ports of one address, so a plain "session" cookie
         # would be overwritten by any other web app on the NAS (and log you out). Use our own name.
@@ -250,28 +244,11 @@ def create_app(data_dir=None):
         SESSION_COOKIE_SAMESITE="Lax",
         PERMANENT_SESSION_LIFETIME=timedelta(days=30),
     )
-    # A changed password logs everyone out, because the cookie holds a fingerprint of it.
-    password_tag = hashlib.sha256(("epublib:" + password).encode()).hexdigest()[:16]
-
-    # closing(): sqlite3's own 'with' commits but leaves the file open (and locked on Windows).
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.executescript(SCHEMA)
-        # Categories used by books (also those from before categories were managed) are in the list.
-        conn.execute("INSERT OR IGNORE INTO categories (name) SELECT DISTINCT category FROM books WHERE category != ''")
-        # Bring files added by earlier versions in line with the naming format.
-        conn.row_factory = sqlite3.Row
-        books = conn.execute("SELECT * FROM books").fetchall()
-        for book in books:
-            rename_book_file(conn, books_dir, book)
-        # Warn (but change nothing) when book files can't be found, e.g. after a folder moved.
-        missing = sum(not os.path.exists(os.path.join(books_dir, b["file_name"])) for b in books)
-        if missing:
-            print("ePubLib WARNING: %d of %d book files are not in %s. Check the books folder setting."
-                  % (missing, len(books), books_dir), flush=True)
+    init_database(folders)
 
     def db():
         if "db" not in g:
-            g.db = sqlite3.connect(db_path)
+            g.db = sqlite3.connect(folders.db_path)
             g.db.row_factory = sqlite3.Row
         return g.db
 
@@ -281,96 +258,6 @@ def create_app(data_dir=None):
         if conn is not None:
             conn.close()
 
-    def book_json(row):
-        d = dict(row)
-        d["has_cover"] = bool(d.pop("cover_name"))
-        d["in_todo"] = bool(d["in_todo"])
-        d["todo_done"] = bool(d["todo_done"])
-        d["author_display"] = last_first(d["author"])
-        d["format"] = file_ext(d["file_name"]).lstrip(".")
-        for k in ("file_name", "sha256"):
-            d.pop(k)
-        return d
-
-    def clean_name(value):
-        return " ".join(str(value or "").split())
-
-    def existing_category(value):
-        """The managed category with this name (ignoring capitals and spaces), or None."""
-        value = clean_name(value)
-        if not value:
-            return None
-        row = db().execute("SELECT name FROM categories WHERE name = ?", (value,)).fetchone()
-        return row["name"] if row else None
-
-    def category_from_subjects(subjects):
-        """On upload: the first of the book's subjects that is a category in the list, else none."""
-        for subject in subjects:
-            found = existing_category(subject)
-            if found:
-                return found
-        return ""
-
-    # ----- Category management (the Settings window) -----
-
-    def category_list():
-        rows = db().execute(
-            """SELECT c.name, COUNT(b.id) AS count FROM categories c
-               LEFT JOIN books b ON b.category = c.name GROUP BY c.name ORDER BY c.name COLLATE NOCASE"""
-        )
-        return [dict(r) for r in rows]
-
-    @app.get("/api/categories")
-    def list_categories():
-        return jsonify(category_list())
-
-    @app.post("/api/categories")
-    def add_category():
-        name = clean_name((request.get_json(silent=True) or {}).get("name"))
-        if not name:
-            return jsonify(error="Type a name for the category"), 400
-        if existing_category(name):
-            return jsonify(error='"%s" is already a category' % existing_category(name)), 409
-        db().execute("INSERT INTO categories (name) VALUES (?)", (name,))
-        db().commit()
-        return jsonify(category_list())
-
-    @app.post("/api/categories/rename")
-    def rename_category():
-        data = request.get_json(silent=True) or {}
-        old = existing_category(data.get("name"))
-        new = clean_name(data.get("new_name"))
-        if not old:
-            return jsonify(error="That category doesn't exist"), 404
-        if not new:
-            return jsonify(error="Type a name for the category"), 400
-        target = existing_category(new)
-        if target and target != old:
-            # Renaming to another category's name merges the two.
-            db().execute("UPDATE books SET category = ? WHERE category = ?", (target, old))
-            db().execute("DELETE FROM categories WHERE name = ?", (old,))
-        else:
-            db().execute("UPDATE categories SET name = ? WHERE name = ?", (new, old))
-            db().execute("UPDATE books SET category = ? WHERE category = ?", (new, old))
-        db().commit()
-        return jsonify(category_list())
-
-    @app.post("/api/categories/delete")
-    def delete_category():
-        name = existing_category((request.get_json(silent=True) or {}).get("name"))
-        if not name:
-            return jsonify(error="That category doesn't exist"), 404
-        db().execute("UPDATE books SET category = '' WHERE category = ?", (name,))
-        db().execute("DELETE FROM categories WHERE name = ?", (name,))
-        db().commit()
-        return jsonify(category_list())
-
-    def get_book(book_id):
-        row = db().execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
-        if row is None:
-            abort(404)
-        return row
-
     @app.after_request
     def no_stale_pages(resp):
         # Make the browser check for a newer page, script or style sheet every time,
@@ -378,6 +265,27 @@ def create_app(data_dir=None):
         if request.path == "/" or request.path.startswith(("/static/", "/read/")):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
+
+    @app.get("/")
+    def index():
+        return send_from_directory(app.static_folder, "index.html")
+
+    @app.get("/api/config")
+    def config():
+        return jsonify(password=bool(password), open_in_app=open_in_app_enabled)
+
+    register_login(app, password)
+    register_update(app)
+    register_categories(app, db)
+    register_books(app, db, folders, open_in_app_enabled)
+    return app
+
+
+# ----- Password (optional) -----
+
+def register_login(app, password):
+    # A changed password logs everyone out, because the cookie holds a fingerprint of it.
+    password_tag = hashlib.sha256(("epublib:" + password).encode()).hexdigest()[:16]
 
     @app.before_request
     def require_login():
@@ -411,11 +319,10 @@ def create_app(data_dir=None):
         session.clear()
         return redirect("/login" if password else "/")
 
-    @app.get("/api/config")
-    def config():
-        return jsonify(password=bool(password), open_in_app=open_in_app_enabled)
 
-    # ----- Software update (Settings > Software update) -----
+# ----- Software update (Settings > Software update) -----
+
+def register_update(app):
     in_docker = os.path.exists("/.dockerenv")
 
     @app.get("/api/update")
@@ -432,7 +339,7 @@ def create_app(data_dir=None):
 
     @app.post("/api/update/install")
     def update_install():
-        ref = str((request.get_json(silent=True) or {}).get("ref", "")).strip()
+        ref = str(json_body().get("ref", "")).strip()
         if not re.fullmatch(r"[\w.\-]{1,50}", ref):
             return jsonify(error="Unknown version"), 400
         try:
@@ -449,9 +356,122 @@ def create_app(data_dir=None):
             threading.Timer(1.5, os._exit, args=(3,)).start()
         return jsonify(result)
 
-    @app.get("/")
-    def index():
-        return send_from_directory(app.static_folder, "index.html")
+
+# ----- Categories (the Settings window) -----
+
+def register_categories(app, db):
+    def existing(value):
+        return existing_category(db(), value)
+
+    def category_list():
+        rows = db().execute(
+            """SELECT c.name, COUNT(b.id) AS count FROM categories c
+               LEFT JOIN books b ON b.category = c.name GROUP BY c.name ORDER BY c.name COLLATE NOCASE"""
+        )
+        return jsonify([dict(r) for r in rows])
+
+    def changed(*statements):
+        for sql, args in statements:
+            db().execute(sql, args)
+        db().commit()
+        return category_list()
+
+    @app.get("/api/categories")
+    def list_categories():
+        return category_list()
+
+    @app.post("/api/categories")
+    def add_category():
+        name = clean_name(json_body().get("name"))
+        if not name:
+            return jsonify(error="Type a name for the category"), 400
+        if existing(name):
+            return jsonify(error='"%s" is already a category' % existing(name)), 409
+        return changed(("INSERT INTO categories (name) VALUES (?)", (name,)))
+
+    @app.post("/api/categories/rename")
+    def rename_category():
+        data = json_body()
+        old = existing(data.get("name"))
+        new = clean_name(data.get("new_name"))
+        if not old:
+            return jsonify(error="That category doesn't exist"), 404
+        if not new:
+            return jsonify(error="Type a name for the category"), 400
+        target = existing(new)
+        if target and target != old:
+            # Renaming to another category's name merges the two.
+            return changed(("UPDATE books SET category = ? WHERE category = ?", (target, old)),
+                           ("DELETE FROM categories WHERE name = ?", (old,)))
+        return changed(("UPDATE categories SET name = ? WHERE name = ?", (new, old)),
+                       ("UPDATE books SET category = ? WHERE category = ?", (new, old)))
+
+    @app.post("/api/categories/delete")
+    def delete_category():
+        name = existing(json_body().get("name"))
+        if not name:
+            return jsonify(error="That category doesn't exist"), 404
+        return changed(("UPDATE books SET category = '' WHERE category = ?", (name,)),
+                       ("DELETE FROM categories WHERE name = ?", (name,)))
+
+
+# ----- Books -----
+
+class BadRequest(Exception):
+    """A change the user asked for can't be made; the message says why."""
+
+
+def parse_book_changes(conn, data, book):
+    """The SET part of the UPDATE for a PATCH of a book: (["field = ?", ...], [values])."""
+    sets, args = [], []
+    for field in EDITABLE_TEXT:
+        if field not in data:
+            continue
+        value = str(data[field] or "").strip()
+        if field == "category" and value:
+            value = existing_category(conn, value)
+            if not value:
+                raise BadRequest("Choose a category from the list (add new ones in Settings)")
+        if field == "title" and not value:
+            raise BadRequest("Title cannot be empty")
+        sets.append(field + " = ?")
+        args.append(value)
+    if "rating" in data:
+        try:
+            rating = int(data["rating"] or 0)
+        except (TypeError, ValueError):
+            rating = -1
+        if not 0 <= rating <= 5:
+            raise BadRequest("Rating must be 0 to 5 stars")
+        sets.append("rating = ?")
+        args.append(rating)
+    if "in_todo" in data:
+        in_todo = bool(data["in_todo"])
+        sets.append("in_todo = ?")
+        args.append(int(in_todo))
+        if in_todo and not book["in_todo"]:
+            sets += ["todo_added_at = ?", "todo_done = 0"]
+            args.append(now_iso())
+        if not in_todo:
+            sets += ["todo_added_at = NULL", "todo_done = 0"]
+    if "todo_done" in data:
+        sets.append("todo_done = ?")
+        args.append(int(bool(data["todo_done"])))
+    return sets, args
+
+
+def register_books(app, db, folders, open_in_app_enabled):
+    books_dir, covers_dir, deleted_dir = folders.books, folders.covers, folders.deleted
+
+    def get_book(book_id):
+        row = db().execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        if row is None:
+            abort(404)
+        return row
+
+    def category_from_subjects(subjects):
+        """On upload: the first of the book's subjects that is a category in the list, else none."""
+        return next((found for s in subjects if (found := existing_category(db(), s))), "")
 
     @app.get("/api/books")
     def list_books():
@@ -464,15 +484,14 @@ def create_app(data_dir=None):
             if field in request.args:
                 where.append(field + " = ?")
                 args.append(request.args[field])
-        fmt = request.args.get("format", "")
-        if "." + fmt in FORMATS:
-            where.append("lower(file_name) LIKE ?")
-            args.append("%." + fmt)
+        cond, cargs = format_filter(request.args.get("format", ""))
+        if cond:
+            where.append(cond)
+            args += cargs
         if request.args.get("todo") == "1":
             where.append("in_todo = 1")
-        sort = request.args.get("sort", "uploaded_at")
         order = "ASC" if request.args.get("order") == "asc" else "DESC"
-        order_sql = SORTS.get(sort, SORTS["uploaded_at"]).format(order=order)
+        order_sql = SORTS.get(request.args.get("sort"), SORTS["uploaded_at"]).format(order=order)
         sql = "SELECT * FROM books"
         if where:
             sql += " WHERE " + " AND ".join(where)
@@ -482,8 +501,8 @@ def create_app(data_dir=None):
     @app.get("/api/facets")
     def facets():
         # With ?format=epub or ?format=pdf the sidebar counts only books of that type.
-        fmt = request.args.get("format", "")
-        cond, cargs = ("lower(file_name) LIKE ?", ["%." + fmt]) if "." + fmt in FORMATS else ("1", [])
+        cond, cargs = format_filter(request.args.get("format", ""))
+        cond = cond or "1"
 
         def counts(field, extra="", extra_args=()):
             rows = db().execute(
@@ -506,6 +525,41 @@ def create_app(data_dir=None):
             ),
         )
 
+    def add_book(upload, name, ext, tmp):
+        """Store one uploaded file (saved at tmp). Returns the new book, or the reason it was skipped."""
+        upload.save(tmp)
+        with open(tmp, "rb") as fh:
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()
+        dup = db().execute("SELECT id, title FROM books WHERE sha256 = ?", (digest,)).fetchone()
+        if dup:
+            return None, "already in the library as \"%s\"" % dup["title"]
+        try:
+            meta = FORMATS[ext][1](tmp)
+        except Exception as e:  # noqa: BLE001 - any broken file is skipped
+            return None, "could not read it (%s)" % e
+        file_title = " ".join(os.path.splitext(os.path.basename(name))[0].split())
+        # A PDF is titled after its file name (PDF title fields are often empty or
+        # meaningless); an EPUB uses its own title, or the file name if it has none.
+        title = file_title if ext == ".pdf" else (meta["title"] or file_title)
+        file_name = unique_file_name(books_dir, book_base_name(meta["author"], meta["pub_date"], title), ext=ext)
+        path = os.path.join(books_dir, file_name)
+        os.replace(tmp, path)
+        cover_name = None
+        if meta["cover"]:
+            cover_name = uuid.uuid4().hex + meta["cover_ext"]
+            with open(os.path.join(covers_dir, cover_name), "wb") as cf:
+                cf.write(meta["cover"])
+        cur = db().execute(
+            """INSERT INTO books (title, author, category, pub_date, uploaded_at, language,
+               publisher, description, original_name, file_name, cover_name, file_size, sha256)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (title, meta["author"], category_from_subjects(meta["subjects"]), meta["pub_date"], now_iso(),
+             meta["language"], meta["publisher"], meta["description"], name, file_name,
+             cover_name, os.path.getsize(path), digest),
+        )
+        db().commit()
+        return book_json(get_book(cur.lastrowid)), None
+
     @app.post("/api/books")
     def upload_books():
         files = request.files.getlist("files")
@@ -521,45 +575,15 @@ def create_app(data_dir=None):
             fd, tmp = tempfile.mkstemp(suffix=ext, dir=books_dir)
             os.close(fd)
             try:
-                f.save(tmp)
-                with open(tmp, "rb") as fh:
-                    digest = hashlib.file_digest(fh, "sha256").hexdigest()
-                dup = db().execute("SELECT id, title FROM books WHERE sha256 = ?", (digest,)).fetchone()
-                if dup:
-                    skipped.append({"name": name, "reason": "already in the library as \"%s\"" % dup["title"]})
-                    continue
-                try:
-                    meta = FORMATS[ext][1](tmp)
-                except (EpubError, Exception) as e:  # noqa: BLE001 - any broken file is skipped
-                    skipped.append({"name": name, "reason": "could not read it (%s)" % e})
-                    continue
-                stem = uuid.uuid4().hex
-                file_title = " ".join(os.path.splitext(os.path.basename(name))[0].split())
-                # A PDF is titled after its file name (PDF title fields are often empty or
-                # meaningless); an EPUB uses its own title, or the file name if it has none.
-                title = file_title if ext == ".pdf" else (meta["title"] or file_title)
-                file_name = unique_file_name(books_dir, book_base_name(meta["author"], meta["pub_date"], title),
-                                             ext=ext)
-                os.replace(tmp, os.path.join(books_dir, file_name))
-                tmp = None
-                cover_name = None
-                if meta["cover"]:
-                    cover_name = stem + meta["cover_ext"]
-                    with open(os.path.join(covers_dir, cover_name), "wb") as cf:
-                        cf.write(meta["cover"])
-                cur = db().execute(
-                    """INSERT INTO books (title, author, category, pub_date, uploaded_at, language,
-                       publisher, description, original_name, file_name, cover_name, file_size, sha256)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (title, meta["author"], category_from_subjects(meta["subjects"]), meta["pub_date"], now_iso(),
-                     meta["language"], meta["publisher"], meta["description"], name, file_name,
-                     cover_name, os.path.getsize(os.path.join(books_dir, file_name)), digest),
-                )
-                db().commit()
-                added.append(book_json(get_book(cur.lastrowid)))
+                book, reason = add_book(f, name, ext, tmp)
             finally:
-                if tmp and os.path.exists(tmp):
+                # Left only when the book wasn't added.
+                if os.path.exists(tmp):
                     os.remove(tmp)
+            if book:
+                added.append(book)
+            else:
+                skipped.append({"name": name, "reason": reason})
         return jsonify(added=added, skipped=skipped)
 
     @app.get("/api/books/<int:book_id>")
@@ -568,41 +592,10 @@ def create_app(data_dir=None):
 
     @app.patch("/api/books/<int:book_id>")
     def update_book(book_id):
-        book = get_book(book_id)
-        data = request.get_json(silent=True) or {}
-        sets, args = [], []
-        for field in EDITABLE_TEXT:
-            if field in data:
-                value = str(data[field] or "").strip()
-                if field == "category" and value:
-                    value = existing_category(value)
-                    if not value:
-                        return jsonify(error="Choose a category from the list (add new ones in Settings)"), 400
-                if field == "title" and not value:
-                    return jsonify(error="Title cannot be empty"), 400
-                sets.append(field + " = ?")
-                args.append(value)
-        if "rating" in data:
-            try:
-                rating = int(data["rating"] or 0)
-            except (TypeError, ValueError):
-                rating = -1
-            if not 0 <= rating <= 5:
-                return jsonify(error="Rating must be 0 to 5 stars"), 400
-            sets.append("rating = ?")
-            args.append(rating)
-        if "in_todo" in data:
-            in_todo = bool(data["in_todo"])
-            sets.append("in_todo = ?")
-            args.append(int(in_todo))
-            if in_todo and not book["in_todo"]:
-                sets += ["todo_added_at = ?", "todo_done = 0"]
-                args.append(now_iso())
-            if not in_todo:
-                sets += ["todo_added_at = NULL", "todo_done = 0"]
-        if "todo_done" in data:
-            sets.append("todo_done = ?")
-            args.append(int(bool(data["todo_done"])))
+        try:
+            sets, args = parse_book_changes(db(), json_body(), get_book(book_id))
+        except BadRequest as e:
+            return jsonify(error=str(e)), 400
         if sets:
             db().execute("UPDATE books SET " + ", ".join(sets) + " WHERE id = ?", args + [book_id])
             db().commit()
@@ -620,11 +613,11 @@ def create_app(data_dir=None):
         if os.path.exists(src):
             os.makedirs(deleted_dir, exist_ok=True)
             base, ext = os.path.splitext(book["file_name"])
-            moved_to = unique_file_name(deleted_dir, base, ext=ext)
-            os.replace(src, os.path.join(deleted_dir, moved_to))
+            moved_to = os.path.join(deleted_dir, unique_file_name(deleted_dir, base, ext=ext))
+            os.replace(src, moved_to)
         if book["cover_name"] and os.path.exists(os.path.join(covers_dir, book["cover_name"])):
             os.remove(os.path.join(covers_dir, book["cover_name"]))
-        return jsonify(deleted=book_id, moved_to=moved_to and os.path.join(deleted_dir, moved_to))
+        return jsonify(deleted=book_id, moved_to=moved_to)
 
     @app.get("/api/books/<int:book_id>/cover")
     def cover(book_id):
@@ -642,7 +635,7 @@ def create_app(data_dir=None):
     def book_file(book_id):
         """The book file itself, for the reader in the browser (a PDF is shown by the browser's own viewer)."""
         book = get_book(book_id)
-        return send_from_directory(books_dir, book["file_name"], mimetype=FORMATS[file_ext(book["file_name"])][0])
+        return send_from_directory(books_dir, book["file_name"], mimetype=mimetype(book["file_name"]))
 
     @app.post("/api/books/<int:book_id>/open")
     def open_in_app(book_id):
@@ -666,9 +659,7 @@ def create_app(data_dir=None):
     def download(book_id):
         book = get_book(book_id)
         return send_from_directory(books_dir, book["file_name"], as_attachment=True,
-                                   download_name=book["file_name"], mimetype=FORMATS[file_ext(book["file_name"])][0])
-
-    return app
+                                   download_name=book["file_name"], mimetype=mimetype(book["file_name"]))
 
 
 if __name__ == "__main__":

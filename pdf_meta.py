@@ -4,6 +4,7 @@ Uses pypdfium2 (the PDF engine of Chrome) to read the document information and t
 draw the first page as the cover.
 """
 import io
+import re
 
 import pypdfium2 as pdfium
 
@@ -14,6 +15,12 @@ class PdfError(EpubError):
     pass
 
 
+def pdf_date(raw):
+    """PDF dates look like "D:20010512120000+01'00'": turn that into '2001-05-12'."""
+    m = re.match(r"(?:D:)?(\d{4})(\d{2})?(\d{2})?", raw)
+    return normalize_date("-".join(p for p in m.groups() if p)) if m else ""
+
+
 def read_pdf(path):
     try:
         pdf = pdfium.PdfDocument(path)
@@ -21,10 +28,7 @@ def read_pdf(path):
         raise PdfError("Not a readable PDF file (%s)" % e) from e
     try:
         meta = pdf.get_metadata_dict(skip_empty=True)
-        # PDF dates look like "D:20010512120000+01'00'".
-        raw_date = (meta.get("CreationDate") or meta.get("ModDate") or "").replace("D:", "", 1)
-        date = normalize_date(raw_date[:4] + ("-" + raw_date[4:6] if len(raw_date) >= 6 else "")
-                              + ("-" + raw_date[6:8] if len(raw_date) >= 8 else "")) if raw_date[:4].isdigit() else ""
+        date = pdf_date(meta.get("CreationDate") or meta.get("ModDate") or "")
         subject = meta.get("Subject", "") or meta.get("Keywords", "")
         category = subject.replace(";", ",").split(",")[0].strip() if subject else ""
         info = {

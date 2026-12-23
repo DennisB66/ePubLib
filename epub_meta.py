@@ -15,6 +15,8 @@ NS = {
     "dc": "http://purl.org/dc/elements/1.1/",
 }
 OPF_NS = "{http://www.idpf.org/2007/opf}"
+COVER_EXTS = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+              "image/webp": ".webp", "image/svg+xml": ".svg"}
 
 
 class EpubError(Exception):
@@ -126,8 +128,5 @@ def read_epub(path):
         if cover:
             cpath, mtype = cover
             info["cover"] = zf.read(cpath)
-            info["cover_ext"] = {
-                "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
-                "image/webp": ".webp", "image/svg+xml": ".svg",
-            }.get(mtype, ".img")
+            info["cover_ext"] = COVER_EXTS.get(mtype, ".img")
         return info

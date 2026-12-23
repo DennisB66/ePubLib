@@ -94,9 +94,10 @@ def check(base_dir=BASE_DIR, get=_get):
     vs = versions(get)
     if not vs:
         raise UpdateError("No version has been published on GitHub yet.")
+    mine_key = version_key(mine)
     for v in vs:
-        cmp = (version_key(v["tag"]) > version_key(mine)) - (version_key(v["tag"]) < version_key(mine))
-        v["state"] = {1: "newer", 0: "installed", -1: "older"}[cmp]
+        key = version_key(v["tag"])
+        v["state"] = "newer" if key > mine_key else "installed" if key == mine_key else "older"
     newest = vs[0]
     return dict(installed=mine, latest=newest["tag"], ref=newest["tag"], notes=newest["notes"],
                 url=newest["url"], newer=newest["state"] == "newer", versions=vs,

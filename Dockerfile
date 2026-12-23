@@ -6,7 +6,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt waitress==3.0.2
 
-COPY app.py epub_meta.py pdf_meta.py ./
+COPY *.py VERSION ./
 COPY static ./static
 
 # The library (database, books, covers, deleted books) lives in /data, which

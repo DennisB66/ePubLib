@@ -40,10 +40,25 @@ async function api(path, options = {}) {
   return body;
 }
 
-function showStatus(text) {
-  const box = $("#status");
-  box.textContent = text;
+function sendJson(path, body, method = "POST") {
+  return api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+// "1 book", "2 books"
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// Show a message in a box that is hidden while it has nothing to say.
+function setMessage(selector, text) {
+  const box = $(selector);
+  box.textContent = text || "";
   box.hidden = !text;
+}
+
+const showStatus = (text) => setMessage("#status", text);
+
+function remember(key, value) {
+  state[key] = value;
+  localStorage.setItem(key, value);
 }
 
 function formatDate(iso) {
@@ -65,7 +80,6 @@ async function loadFacets() {
   fillFacetList($("#categories"), f.categories, "category", "Uncategorized");
   fillFacetList($("#authors"), f.authors, "author", "Unknown author");
   $("#author-list").replaceChildren(...f.authors.filter((a) => a.name).map((a) => el("option", { value: a.name })));
-
 }
 
 function fillFacetList(ul, items, kind, emptyLabel) {
@@ -227,6 +241,23 @@ function formatBadge(book) {
   return book.format === "pdf" ? el("span", { class: "format-badge" }, "PDF") : null;
 }
 
+function titleLine(book) {
+  return el("div", { class: "title" }, book.title, formatBadge(book));
+}
+
+// A small cover for the list views, or an empty box when the book has none.
+function thumb(book, lazy = true) {
+  return book.has_cover
+    ? el("img", { src: `/api/books/${book.id}/cover`, alt: "", loading: lazy ? "lazy" : false })
+    : el("div", { class: "mini" });
+}
+
+function detailsLine(book, author) {
+  return el("div", { class: "meta" }, [author, book.category, book.pub_date && formatDate(book.pub_date)].filter(Boolean).join(" · "));
+}
+
+const addedLine = (book) => el("div", { class: "meta" }, "Added " + formatDate(book.uploaded_at));
+
 function stars(book) {
   return el("span", { class: "stars", title: book.rating ? `${book.rating} of 5 stars` : "Not rated" },
     [1, 2, 3, 4, 5].map((n) => el("button", {
@@ -242,12 +273,12 @@ function bookCard(book) {
   return el("article", { class: "card clickable", title: "Click to read", onclick: openOnClick(book) },
     coverEl(book),
     el("div", { class: "body" },
-      el("div", { class: "title" }, book.title, formatBadge(book)),
+      titleLine(book),
       el("div", { class: "meta" }, book.author_display || "Unknown author"),
       el("div", { class: "meta" },
         book.category ? el("span", { class: "tag" }, book.category) : null,
         book.pub_date ? ` Published ${formatDate(book.pub_date)}` : ""),
-      el("div", { class: "meta" }, "Added " + formatDate(book.uploaded_at)),
+      addedLine(book),
       stars(book),
       bookActions(book)));
 }
@@ -274,11 +305,11 @@ function openOnClick(book) {
 
 function bookRow(book) {
   return el("div", { class: "todo-item book-row clickable", title: "Click to read", onclick: openOnClick(book) },
-    book.has_cover ? el("img", { src: `/api/books/${book.id}/cover`, alt: "", loading: "lazy" }) : el("div", { class: "mini" }),
+    thumb(book),
     el("div", {},
-      el("div", { class: "title" }, book.title, formatBadge(book)),
-      el("div", { class: "meta" }, [book.author_display || "Unknown author", book.category, book.pub_date && formatDate(book.pub_date)].filter(Boolean).join(" · ")),
-      el("div", { class: "meta" }, "Added " + formatDate(book.uploaded_at)),
+      titleLine(book),
+      detailsLine(book, book.author_display || "Unknown author"),
+      addedLine(book),
       stars(book)),
     bookActions(book));
 }
@@ -289,10 +320,10 @@ function todoItem(book) {
       type: "checkbox", checked: book.todo_done, title: "Mark as read",
       onchange: (e) => updateBook(book.id, { todo_done: e.target.checked }),
     }),
-    book.has_cover ? el("img", { src: `/api/books/${book.id}/cover`, alt: "" }) : el("div", { class: "mini" }),
+    thumb(book, false),
     el("div", {},
-      el("div", { class: "title" }, book.title, formatBadge(book)),
-      el("div", { class: "meta" }, [book.author_display, book.category, book.pub_date && formatDate(book.pub_date)].filter(Boolean).join(" · ")),
+      titleLine(book),
+      detailsLine(book, book.author_display),
       stars(book)),
     el("button", { type: "button", onclick: () => updateBook(book.id, { in_todo: false }) }, "Remove"));
 }
@@ -301,9 +332,7 @@ function todoItem(book) {
 
 async function updateBook(id, changes) {
   try {
-    await api(`/api/books/${id}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
-    });
+    await sendJson(`/api/books/${id}`, changes, "PATCH");
     await refresh();
   } catch (e) {
     showStatus("Could not save: " + e.message);
@@ -357,12 +386,12 @@ $("#edit-dialog").addEventListener("close", () => {
 async function uploadFiles(fileList) {
   const files = [...fileList].filter((f) => /\.(epub|pdf)$/i.test(f.name));
   if (!files.length) { showStatus("Only .epub and .pdf files can be added."); return; }
-  showStatus(`Adding ${files.length} ebook${files.length > 1 ? "s" : ""}…`);
+  showStatus(`Adding ${plural(files.length, "ebook")}…`);
   const data = new FormData();
   files.forEach((f) => data.append("files", f));
   try {
     const result = await api("/api/books", { method: "POST", body: data });
-    const lines = [`Added ${result.added.length} ebook${result.added.length === 1 ? "" : "s"}.`];
+    const lines = [`Added ${plural(result.added.length, "ebook")}.`];
     for (const s of result.skipped) lines.push(`Skipped ${s.name}: ${s.reason}`);
     showStatus(lines.join("\n"));
     setTimeout(() => { if (!result.skipped.length) showStatus(""); }, 4000);
@@ -374,10 +403,7 @@ async function uploadFiles(fileList) {
 
 /* ---------- settings: categories ---------- */
 
-function settingsError(text) {
-  $("#settings-error").textContent = text || "";
-  $("#settings-error").hidden = !text;
-}
+const settingsError = (text) => setMessage("#settings-error", text);
 
 function renderCategoryAdmin() {
   const list = $("#category-admin");
@@ -393,13 +419,13 @@ function renderCategoryAdmin() {
     save.addEventListener("click", () => categoryAction("/api/categories/rename", { name: cat.name, new_name: input.value }));
     return el("li", {},
       input,
-      el("span", { class: "count" }, `${cat.count} book${cat.count === 1 ? "" : "s"}`),
+      el("span", { class: "count" }, plural(cat.count, "book")),
       save,
       el("button", {
         type: "button",
         onclick: () => {
           const msg = cat.count
-            ? `Delete the category "${cat.name}"? Its ${cat.count} book${cat.count === 1 ? "" : "s"} will have no category.`
+            ? `Delete the category "${cat.name}"? Its ${plural(cat.count, "book")} will have no category.`
             : `Delete the category "${cat.name}"?`;
           if (confirm(msg)) categoryAction("/api/categories/delete", { name: cat.name });
         },
@@ -409,9 +435,7 @@ function renderCategoryAdmin() {
 
 async function categoryAction(url, body) {
   try {
-    state.categories = await api(url, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
+    state.categories = await sendJson(url, body);
     settingsError("");
     renderCategoryAdmin();
     refresh();
@@ -430,6 +454,12 @@ $("#settings-btn").addEventListener("click", async () => {
   renderCategoryAdmin();
 });
 $("#settings-close").addEventListener("click", () => $("#settings-dialog").close());
+$("#category-add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = e.target.elements.name;
+  if (await categoryAction("/api/categories", { name: input.value })) input.value = "";
+  input.focus();
+});
 
 /* ---------- settings: tabs ---------- */
 
@@ -450,10 +480,7 @@ for (const tab of document.querySelectorAll(".settings-tabs [data-tab]")) {
 
 const update = { status: null };
 
-function updateError(text) {
-  $("#update-error").textContent = text || "";
-  $("#update-error").hidden = !text;
-}
+const updateError = (text) => setMessage("#update-error", text);
 
 async function loadUpdateStatus() {
   try {
@@ -467,16 +494,17 @@ async function loadUpdateStatus() {
 
 function manualSteps(info) {
   const zip = `https://github.com/${update.status.repo}/archive/${info.ref === "main" ? "refs/heads/main" : "refs/tags/" + info.ref}.zip`;
+  const download = el("li", {}, "Download ", el("a", { href: zip, target: "_blank", rel: "noopener" }, "the new version"), " and unzip it.");
   const items = update.status.docker
     ? [
-        el("li", {}, "Download ", el("a", { href: zip, target: "_blank", rel: "noopener" }, "the new version"), " and unzip it."),
+        download,
         el("li", {}, "Copy its files over the app folder on the NAS, except docker-compose.yml (yours holds your password)."),
         el("li", {}, "In Container Manager, Stop and Start the app (Action > Build if requirements.txt or the Dockerfile changed)."),
         el("li", {}, "To install updates from this page instead: in your docker-compose.yml change the line ",
           el("code", {}, "- ./:/app:ro"), " to ", el("code", {}, "- ./:/app"), " and choose Action > Build once."),
       ]
     : [
-        el("li", {}, "Download ", el("a", { href: zip, target: "_blank", rel: "noopener" }, "the new version"), " and unzip it."),
+        download,
         el("li", {}, "Copy its files over the app folder, then start the app again."),
       ];
   return [el("p", {}, "This copy can't be updated from this page because its app folder is read-only. Update by hand:"),
@@ -594,15 +622,13 @@ async function installUpdate(info) {
   $("#update-actions").replaceChildren(el("p", {}, "Installing…"));
   let result;
   try {
-    result = await api("/api/update/install", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: info.ref }),
-    });
+    result = await sendJson("/api/update/install", { ref: info.ref });
   } catch (e) {
     $("#update-actions").replaceChildren();
     updateError("The update failed: " + e.message);
     return;
   }
-  const lines = [el("p", {}, `Installed ${result.new} (${result.changed.length} file${result.changed.length === 1 ? "" : "s"} changed).`)];
+  const lines = [el("p", {}, `Installed ${result.new} (${plural(result.changed.length, "file")} changed).`)];
   if (result.backup) lines.push(el("p", { class: "hint" }, `The old files are kept in ${result.backup}.`));
   if (result.needs_build && update.status.docker) {
     lines.push(el("p", { class: "form-error" }, "This update changes requirements.txt or the Dockerfile: in Container Manager choose Action > Build to finish it."));
@@ -625,12 +651,7 @@ async function installUpdate(info) {
   }
   waiting.textContent = "The app didn't come back by itself. Start it again (start.bat, or Start in Container Manager), then refresh this page.";
 }
-$("#category-add").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const input = e.target.elements.name;
-  if (await categoryAction("/api/categories", { name: input.value })) input.value = "";
-  input.focus();
-});
+
 
 /* ---------- wiring ---------- */
 
@@ -647,29 +668,24 @@ function syncControls() {
 }
 
 $("#sort").addEventListener("change", (e) => {
-  state.sort = e.target.value;
-  state.order = state.sort === "title" ? "asc" : "desc";
-  localStorage.setItem("sort", state.sort); localStorage.setItem("order", state.order);
+  remember("sort", e.target.value);
+  remember("order", state.sort === "title" ? "asc" : "desc");
   syncControls(); loadBooks();
 });
 $("#order").addEventListener("click", () => {
-  state.order = state.order === "asc" ? "desc" : "asc";
-  localStorage.setItem("order", state.order);
+  remember("order", state.order === "asc" ? "desc" : "asc");
   syncControls(); loadBooks();
 });
 $("#format").addEventListener("change", (e) => {
-  state.format = e.target.value;
-  localStorage.setItem("format", state.format);
+  remember("format", e.target.value);
   refresh();
 });
 $("#layout").addEventListener("change", (e) => {
-  state.layout = e.target.value;
-  localStorage.setItem("layout", state.layout);
+  remember("layout", e.target.value);
   render();
 });
 $("#group").addEventListener("change", (e) => {
-  state.group = e.target.value;
-  localStorage.setItem("group", state.group);
+  remember("group", e.target.value);
   render();
 });
 let searchTimer;

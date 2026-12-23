@@ -178,7 +178,7 @@ def test_edit_and_delete(client, tmp_path):
 
 
 def test_stored_file_names(client, tmp_path):
-    from app import book_base_name
+    from naming import book_base_name
     assert book_base_name("Frank Herbert", "1965-08-01", "Dune") == "Herbert, Frank (1965) Dune"
     assert book_base_name("", "", "What? Why: Now/Then") == "Unknown author What Why Now Then"
     files = lambda: sorted(os.listdir(tmp_path / "books"))  # noqa: E731
@@ -195,7 +195,7 @@ def test_stored_file_names(client, tmp_path):
 
 
 def test_last_first():
-    from app import last_first
+    from naming import last_first
     assert last_first("Frank Herbert") == "Herbert, Frank"
     assert last_first("Ursula K. Le Guin") == "Le Guin, Ursula K."
     assert last_first("Jan van der Berg") == "Berg (van der), Jan"
@@ -207,6 +207,27 @@ def test_last_first():
     assert last_first("Homer") == "Homer"
     assert last_first("Martin Luther King Jr.") == "King, Martin Luther Jr."
     assert last_first("Terry Pratchett & Neil Gaiman") == "Pratchett, Terry & Gaiman, Neil"
+
+
+def test_file_name_edge_cases(tmp_path):
+    from naming import book_base_name, unique_file_name
+    # Characters Windows doesn't allow become spaces; no year without a date; empty parts get a stand-in.
+    assert book_base_name("Jane Doe", "", 'What? A "Book": 1/2') == "Doe, Jane What A Book 1 2"
+    assert book_base_name("", "n.d.", "") == "Unknown author Untitled"
+    assert len(book_base_name("A B", "2001", "x" * 300)) == 150
+    (tmp_path / "Doe, Jane (2001) Book.epub").write_text("")
+    (tmp_path / "Doe, Jane (2001) Book (2).epub").write_text("")
+    assert unique_file_name(str(tmp_path), "Doe, Jane (2001) Book") == "Doe, Jane (2001) Book (3).epub"
+    # A book's own file never counts as taken, also when only its capitals differ.
+    assert unique_file_name(str(tmp_path), "Doe, Jane (2001) Book", "doe, jane (2001) book.epub") == "Doe, Jane (2001) Book.epub"
+    assert unique_file_name(str(tmp_path), "Other", ext=".pdf") == "Other.pdf"
+
+
+def test_pdf_dates():
+    from pdf_meta import pdf_date
+    assert pdf_date("D:20010512120000+01'00'") == "2001-05-12"
+    assert (pdf_date("D:200105"), pdf_date("D:2001"), pdf_date("20010512")) == ("2001-05", "2001", "2001-05-12")
+    assert pdf_date("") == pdf_date("D:abc") == pdf_date("D:19") == ""
 
 
 def test_old_file_names_are_renamed_on_start(tmp_path):

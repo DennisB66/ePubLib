@@ -103,4 +103,4 @@ python -m venv .venv
 .venv\Scripts\python -m pytest
 ```
 
-`app.py` is the Flask server and JSON API, `epub_meta.py` and `pdf_meta.py` read EPUB and PDF metadata, and `static/` holds the pages (`reader.html` / `reader.js` is the reader). `static/vendor/` contains [epub.js](https://github.com/futurepress/epub.js) 0.3.93 and [JSZip](https://stuk.github.io/jszip/) 3.10.1, with their licences.
+`app.py` is the Flask server and JSON API, `naming.py` holds the rules for book file names, `epub_meta.py` and `pdf_meta.py` read EPUB and PDF metadata, `updater.py` is the software update, and `static/` holds the pages (`reader.html` / `reader.js` is the reader). `static/vendor/` contains [epub.js](https://github.com/futurepress/epub.js) 0.3.93 and [JSZip](https://stuk.github.io/jszip/) 3.10.1, with their licences.
