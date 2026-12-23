@@ -1,0 +1,30 @@
+# ePubLib for Synology Container Manager: Project > Create, pick this folder.
+services:
+  epublib:
+    build: .
+    image: epublib:latest
+    container_name: epublib
+    restart: unless-stopped
+    ports:
+      # Open the app at http://<NAS address>:5050 (DSM itself already uses 5000).
+      - "5050:5000"
+    volumes:
+      # Your books, covers, stars and To Read list are kept in ./library next to this file.
+      - ./library:/data
+      # The app's own files are used straight from this folder (read-only), so after copying
+      # new files a page refresh (static/ files) or a Stop + Start (.py files) is enough.
+      # Only a change to requirements.txt or the Dockerfile needs Action > Build.
+      - ./:/app:ro
+      # Optional: keep the book files, covers and deleted books in other NAS folders.
+      # Remove the "#" in front of a line and change the part before the ":" to your folder,
+      # and remove the "#" in front of the matching EPUBLIB_..._DIR line further down.
+      # - /volume1/eBooks/books:/books
+      # - /volume1/eBooks/covers:/covers
+      # - /volume1/eBooks/deleted:/deleted
+    environment:
+      # REQUIRED: choose your own password and fill it in between the quotes.
+      # The app won't start while this is empty.
+      EPUBLIB_PASSWORD: ""
+      # EPUBLIB_BOOKS_DIR: /books
+      # EPUBLIB_COVERS_DIR: /covers
+      # EPUBLIB_DELETED_DIR: /deleted

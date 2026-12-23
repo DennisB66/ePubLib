@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ePubLib</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%93%9A%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>ePubLib</h1>
+  <input id="search" type="search" placeholder="Search title, author, category" title="Search by title, author or category">
+  <label>Type
+    <select id="format">
+      <option value="epub">EPUB</option>
+      <option value="pdf">PDF</option>
+    </select>
+  </label>
+  <label>Show as
+    <select id="layout">
+      <option value="list">List</option>
+      <option value="covers">Covers</option>
+    </select>
+  </label>
+  <label>Group by
+    <select id="group">
+      <option value="none">Nothing</option>
+      <option value="category">Category</option>
+      <option value="author">Author</option>
+    </select>
+  </label>
+  <label>Sort by
+    <select id="sort">
+      <option value="uploaded_at">Upload date</option>
+      <option value="pub_date">Publication date</option>
+      <option value="title">Title</option>
+      <option value="rating">Stars</option>
+    </select>
+  </label>
+  <button id="order" type="button" title="Toggle sort order">Newest first</button>
+  <button id="upload-btn" type="button" class="primary" title="Add ebooks">Add eBook</button>
+  <button id="settings-btn" type="button" title="Settings" aria-label="Settings" class="icon-btn">⚙</button>
+  <form id="logout" method="post" action="/logout" hidden><button type="submit" title="Log out">Log out</button></form>
+  <input id="file-input" type="file" accept=".epub,.pdf,application/epub+zip,application/pdf" multiple hidden>
+</header>
+
+<div class="layout">
+  <nav class="sidebar">
+    <ul>
+      <li><a href="#" data-view="all" class="active">All books <span id="count-all"></span></a></li>
+      <li><a href="#" data-view="todo">To Read <span id="count-todo"></span></a></li>
+    </ul>
+    <h2>Categories</h2>
+    <ul id="categories"></ul>
+    <h2>Authors</h2>
+    <ul id="authors"></ul>
+  </nav>
+
+  <main>
+    <div id="status" class="status" hidden></div>
+    <h2 id="view-title">All books</h2>
+    <div id="books"></div>
+    <div id="empty" class="empty" hidden>
+      <p>No ebooks here yet.</p>
+      <p>Click <b>Add eBook</b> or drop .epub or .pdf files anywhere on this page.</p>
+    </div>
+  </main>
+</div>
+
+<div id="drop-overlay" hidden>Drop your .epub or .pdf files to add them</div>
+
+<dialog id="edit-dialog">
+  <form method="dialog" id="edit-form">
+    <h2>Edit book</h2>
+    <label>Title <input name="title" required></label>
+    <label>Author <input name="author" list="author-list"></label>
+    <label>Category
+      <select name="category_pick" id="category-pick"></select>
+    </label>
+    <label>Publication date <input name="pub_date" placeholder="YYYY or YYYY-MM-DD"></label>
+    <label>Description <textarea name="description" rows="4"></textarea></label>
+    <datalist id="author-list"></datalist>
+    <div class="dialog-buttons">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="settings-dialog">
+  <div class="settings">
+    <div class="settings-head">
+      <h2>Settings</h2>
+      <button type="button" id="settings-close">Close</button>
+    </div>
+    <h3>Categories</h3>
+    <p class="hint">These are the categories you can choose when you edit a book. Renaming a category to the name of another one merges them. Deleting a category keeps its books, without a category.</p>
+    <form id="category-add" class="category-add">
+      <input name="name" placeholder="New category" autocomplete="off">
+      <button class="primary">Add</button>
+    </form>
+    <div id="settings-error" class="form-error" hidden></div>
+    <ul id="category-admin" class="category-admin"></ul>
+  </div>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

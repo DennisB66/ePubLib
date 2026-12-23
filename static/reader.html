@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reading – ePubLib</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%93%9A%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  .reader-bar { display: flex; gap: 10px; align-items: center; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .reader-bar a.back { color: var(--accent); text-decoration: none; font-weight: 600; white-space: nowrap; }
+  .reader-bar .book-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .reader-bar .book-title small { color: var(--muted); margin-left: 8px; }
+  .reader-bar select { max-width: 260px; }
+  /* minmax(0, 1fr) keeps the book inside the window: without it the column grows to the width of the whole chapter. */
+  .reader-main { flex: 1; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; min-height: 0; background: #fbfaf7; }
+  .reader-main > button { border: 0; border-radius: 0; background: transparent; font-size: 32px; color: var(--muted); }
+  .reader-main > button:hover { background: rgba(0,0,0,.04); color: var(--text); }
+  .page-area { min-width: 0; min-height: 0; overflow: hidden; display: flex; justify-content: center; }
+  #viewer { height: 100%; width: 100%; min-width: 0; overflow: hidden; }
+  .reader-foot { text-align: center; color: var(--muted); font-size: 13px; padding: 4px; background: var(--panel); border-top: 1px solid var(--line); }
+  .pdf-frame { flex: 1; width: 100%; border: 0; }
+  body.pdf #toc, body.pdf #page-width, body.pdf #page-count, body.pdf #smaller, body.pdf #bigger { display: none; }
+  #error { padding: 40px; text-align: center; }
+</style>
+</head>
+<body>
+<header class="reader-bar">
+  <a class="back" href="/">← Library</a>
+  <div class="book-title" id="book-title"></div>
+  <select id="toc" title="Contents"><option value="">Contents</option></select>
+  <select id="page-width" title="Page width">
+    <option value="600">Narrow page</option>
+    <option value="850">Medium page</option>
+    <option value="1150">Wide page</option>
+  </select>
+  <select id="page-count" title="Pages on the screen">
+    <option value="1">1 page</option>
+    <option value="2">2 pages</option>
+  </select>
+  <button type="button" id="smaller" title="Smaller text">A−</button>
+  <button type="button" id="bigger" title="Bigger text">A+</button>
+</header>
+<div class="reader-main">
+  <button type="button" id="prev" title="Previous page (←)">‹</button>
+  <div class="page-area"><div id="viewer"></div></div>
+  <button type="button" id="next" title="Next page (→)">›</button>
+</div>
+<div class="reader-foot" id="progress">Opening…</div>
+
+<script src="/static/vendor/jszip.min.js"></script>
+<script src="/static/vendor/epub.min.js"></script>
+<script src="/static/reader.js"></script>
+</body>
+</html>

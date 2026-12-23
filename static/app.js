@@ -1,0 +1,504 @@
+"use strict";
+
+const state = {
+  view: "all",          // "all" | "todo" | "browse" (a category and/or author picked in the sidebar)
+  category: null,       // picked category ("" = Uncategorized), or null
+  author: null,         // picked author ("" = Unknown author), or null
+  authorLabel: null,    // how that author is shown, e.g. "Berg (van der), Jan"
+  sort: localStorage.getItem("sort") || "uploaded_at",
+  order: localStorage.getItem("order") || "desc",
+  group: localStorage.getItem("group") || "none",
+  layout: localStorage.getItem("layout") || "list",
+  format: localStorage.getItem("format") === "pdf" ? "pdf" : "epub",   // "epub" | "pdf"
+  q: "",
+  books: [],
+  config: { password: false, open_in_app: true },
+  categories: [],
+};
+
+const $ = (sel) => document.querySelector(sel);
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  if (res.status === 401) { location.href = "/login"; throw new Error("Please log in"); }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+
+function showStatus(text) {
+  const box = $("#status");
+  box.textContent = text;
+  box.hidden = !text;
+}
+
+function formatDate(iso) {
+  if (!iso) return "";
+  if (iso.length <= 7) return iso;   // "2001" or "2001-05"
+  // A plain date ("2001-05-12") is read as local time so it never shifts a day.
+  return new Date(iso.length === 10 ? iso + "T00:00:00" : iso).toLocaleDateString();
+}
+
+/* ---------- data loading ---------- */
+
+async function loadFacets() {
+  const params = new URLSearchParams({ format: state.format });
+  // With a category picked, the author list only shows that category's authors.
+  if (state.view === "browse" && state.category !== null) params.set("category", state.category);
+  const f = await api("/api/facets?" + params);
+  $("#count-all").textContent = f.total;
+  $("#count-todo").textContent = f.todo ? `${f.todo - f.todo_done}/${f.todo}` : "0";
+  fillFacetList($("#categories"), f.categories, "category", "Uncategorized");
+  fillFacetList($("#authors"), f.authors, "author", "Unknown author");
+  $("#author-list").replaceChildren(...f.authors.filter((a) => a.name).map((a) => el("option", { value: a.name })));
+
+}
+
+function fillFacetList(ul, items, kind, emptyLabel) {
+  ul.replaceChildren(...items.map((item) => {
+    const active = state.view === "browse" && state[kind] === item.name;
+    return el("li", {},
+      el("a", { href: "#", class: active ? "active" : "", onclick: (e) => { e.preventDefault(); pick(kind, item.name, item.display || item.name); } },
+        item.display || item.name || emptyLabel, el("span", {}, item.count)));
+  }));
+}
+
+async function loadBooks() {
+  const params = new URLSearchParams({ sort: state.sort, order: state.order });
+  if (state.q) params.set("q", state.q);
+  if (state.format) params.set("format", state.format);
+  if (state.view === "todo") params.set("todo", "1");
+  if (state.view === "browse") {
+    if (state.category !== null) params.set("category", state.category);
+    if (state.author !== null) params.set("author", state.author);
+  }
+  state.books = await api("/api/books?" + params);
+  render();
+}
+
+async function loadCategories() {
+  try {
+    state.categories = await api("/api/categories");
+    return true;
+  } catch (e) {
+    // Happens when the page is newer than the running server: the app needs a restart.
+    console.error(e);
+    return false;
+  }
+}
+
+async function refresh() {
+  await Promise.all([loadFacets(), loadBooks(), loadCategories()]);
+}
+
+function setView(view) {
+  state.view = view;
+  state.category = state.author = state.authorLabel = null;
+  showActiveView();
+  refresh();
+}
+
+// Clicking a category shows its books and narrows the author list to its authors; clicking an
+// author then narrows to that author's books within the category. Clicking a picked one again
+// unpicks it.
+function pick(kind, name, label) {
+  if (state.view !== "browse") { state.category = state.author = state.authorLabel = null; }
+  if (kind === "category") {
+    state.category = state.category === name ? null : name;
+    state.author = state.authorLabel = null;
+  } else if (state.author === name) {
+    state.author = state.authorLabel = null;
+  } else {
+    state.author = name;
+    state.authorLabel = label;
+  }
+  state.view = state.category === null && state.author === null ? "all" : "browse";
+  showActiveView();
+  refresh();
+}
+
+function showActiveView() {
+  const view = state.view;
+  document.querySelectorAll(".sidebar a[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
+}
+
+/* ---------- rendering ---------- */
+
+function viewTitle() {
+  if (state.view === "todo") return "To Read";
+  if (state.view === "browse") {
+    const parts = [];
+    if (state.category !== null) parts.push("Category: " + (state.category || "Uncategorized"));
+    if (state.author !== null) parts.push("Author: " + (state.authorLabel || "Unknown author"));
+    return parts.join(" · ");
+  }
+  return "All books";
+}
+
+function render() {
+  $("#view-title").textContent = viewTitle();
+  $("#empty").hidden = state.books.length > 0;
+  const container = $("#books");
+  if (state.view === "todo") {
+    container.replaceChildren(el("div", { class: "todo-list" }, state.books.map(todoItem)));
+    return;
+  }
+  const wrap = (books) => state.layout === "covers"
+    ? el("div", { class: "grid" }, books.map(bookCard))
+    : el("div", { class: "todo-list" }, books.map(bookRow));
+  // Which levels of fold-out groups to show. Grouping by category gives author groups inside
+  // each category. A category or author picked in the sidebar is not grouped again.
+  const pickedCat = state.view === "browse" && state.category !== null;
+  const pickedAuthor = state.view === "browse" && state.author !== null;
+  let levels = [];
+  if (state.group === "category" && !pickedCat) levels = ["category", "author"];
+  if (state.group === "author") levels = ["author"];
+  if (pickedAuthor) levels = levels.filter((l) => l !== "author");
+  if (!levels.length) {
+    container.replaceChildren(wrap(state.books));
+    return;
+  }
+  const allGroups = [];
+  const groupEls = buildGroups(state.books, levels, "", wrap, allGroups);
+  const setAll = (open) => allGroups.forEach((d) => { d.open = open; });
+  container.replaceChildren(
+    el("div", { class: "fold-all" },
+      el("button", { type: "button", onclick: () => setAll(false) }, "Fold all"),
+      el("button", { type: "button", onclick: () => setAll(true) }, "Unfold all")),
+    ...groupEls);
+}
+
+function groupKey(book, field) {
+  return field === "author" ? (book.author_display || "Unknown author") : (book.category || "Uncategorized");
+}
+
+// Build fold-out groups for the first field in `levels`, with groups for the next field inside.
+// Each group folds open and shut by clicking its heading; folded groups are remembered.
+function buildGroups(books, levels, parentPath, wrap, allGroups) {
+  const [field, ...rest] = levels;
+  const groups = new Map();
+  for (const b of books) {
+    const key = groupKey(b, field);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(b);
+  }
+  const storeKey = state.group + ":" + levels.length;   // separate memory per kind of grouping
+  const names = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  return names.map((name) => {
+    const path = parentPath + "\u0001" + name;
+    const inner = rest.length ? buildGroups(groups.get(name), rest, path, wrap, allGroups) : [wrap(groups.get(name))];
+    const details = el("details", { class: "group level-" + (parentPath.split("\u0001").length), open: !foldedGroups(storeKey).has(path) },
+      el("summary", { class: "group-title" }, `${name} (${groups.get(name).length})`),
+      ...inner);
+    details.addEventListener("toggle", () => {
+      const set = foldedGroups(storeKey);
+      if (details.open) set.delete(path); else set.add(path);
+      localStorage.setItem("folded:" + storeKey, JSON.stringify([...set]));
+    });
+    allGroups.push(details);
+    return details;
+  });
+}
+
+function foldedGroups(groupField) {
+  try { return new Set(JSON.parse(localStorage.getItem("folded:" + groupField) || "[]")); } catch { return new Set(); }
+}
+
+function coverEl(book, cls = "cover") {
+  if (book.has_cover) return el("div", { class: cls }, el("img", { src: `/api/books/${book.id}/cover`, alt: "", loading: "lazy" }));
+  return el("div", { class: cls }, book.title);
+}
+
+function formatBadge(book) {
+  return book.format === "pdf" ? el("span", { class: "format-badge" }, "PDF") : null;
+}
+
+function stars(book) {
+  return el("span", { class: "stars", title: book.rating ? `${book.rating} of 5 stars` : "Not rated" },
+    [1, 2, 3, 4, 5].map((n) => el("button", {
+      type: "button",
+      class: n <= book.rating ? "lit" : "",
+      "aria-label": `${n} star${n > 1 ? "s" : ""}`,
+      // Clicking the current rating again clears it.
+      onclick: () => updateBook(book.id, { rating: book.rating === n ? 0 : n }),
+    }, "★")));
+}
+
+function bookCard(book) {
+  return el("article", { class: "card clickable", title: "Click to read", onclick: openOnClick(book) },
+    coverEl(book),
+    el("div", { class: "body" },
+      el("div", { class: "title" }, book.title, formatBadge(book)),
+      el("div", { class: "meta" }, book.author_display || "Unknown author"),
+      el("div", { class: "meta" },
+        book.category ? el("span", { class: "tag" }, book.category) : null,
+        book.pub_date ? ` Published ${formatDate(book.pub_date)}` : ""),
+      el("div", { class: "meta" }, "Added " + formatDate(book.uploaded_at)),
+      stars(book),
+      bookActions(book)));
+}
+
+function bookActions(book) {
+  return el("div", { class: "actions" },
+    el("button", {
+      type: "button", class: book.in_todo ? "on" : "",
+      onclick: () => updateBook(book.id, { in_todo: !book.in_todo }),
+    }, book.in_todo ? "✓ To Read" : "+ To Read"),
+    state.config.open_in_app ? el("button", { type: "button", onclick: () => openInApp(book) }, "Open in app") : null,
+    el("button", { type: "button", onclick: () => openEdit(book) }, "Edit"),
+    el("button", { type: "button", onclick: () => { location.href = `/api/books/${book.id}/download`; } }, "Download"),
+    el("button", { type: "button", onclick: () => deleteBook(book) }, "Delete"));
+}
+
+// Clicking a book (but not one of its buttons) opens it in the reader.
+function openOnClick(book) {
+  return (e) => {
+    if (e.target.closest("button, input, a, select, textarea")) return;
+    location.href = `/read/${book.id}`;
+  };
+}
+
+function bookRow(book) {
+  return el("div", { class: "todo-item book-row clickable", title: "Click to read", onclick: openOnClick(book) },
+    book.has_cover ? el("img", { src: `/api/books/${book.id}/cover`, alt: "", loading: "lazy" }) : el("div", { class: "mini" }),
+    el("div", {},
+      el("div", { class: "title" }, book.title, formatBadge(book)),
+      el("div", { class: "meta" }, [book.author_display || "Unknown author", book.category, book.pub_date && formatDate(book.pub_date)].filter(Boolean).join(" · ")),
+      el("div", { class: "meta" }, "Added " + formatDate(book.uploaded_at)),
+      stars(book)),
+    bookActions(book));
+}
+
+function todoItem(book) {
+  return el("div", { class: "todo-item clickable" + (book.todo_done ? " done" : ""), title: "Click to read", onclick: openOnClick(book) },
+    el("input", {
+      type: "checkbox", checked: book.todo_done, title: "Mark as read",
+      onchange: (e) => updateBook(book.id, { todo_done: e.target.checked }),
+    }),
+    book.has_cover ? el("img", { src: `/api/books/${book.id}/cover`, alt: "" }) : el("div", { class: "mini" }),
+    el("div", {},
+      el("div", { class: "title" }, book.title, formatBadge(book)),
+      el("div", { class: "meta" }, [book.author_display, book.category, book.pub_date && formatDate(book.pub_date)].filter(Boolean).join(" · ")),
+      stars(book)),
+    el("button", { type: "button", onclick: () => updateBook(book.id, { in_todo: false }) }, "Remove"));
+}
+
+/* ---------- actions ---------- */
+
+async function updateBook(id, changes) {
+  try {
+    await api(`/api/books/${id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+    });
+    await refresh();
+  } catch (e) {
+    showStatus("Could not save: " + e.message);
+  }
+}
+
+async function openInApp(book) {
+  try {
+    await api(`/api/books/${book.id}/open`, { method: "POST" });
+  } catch (e) {
+    showStatus(e.message);
+  }
+}
+
+async function deleteBook(book) {
+  if (!confirm(`Delete "${book.title}" from the library? The ${book.format.toUpperCase()} file is moved to the "deleted" folder in your library folder.`)) return;
+  await api(`/api/books/${book.id}`, { method: "DELETE" });
+  refresh();
+}
+
+// Category: pick one from the list (the list is managed in Settings).
+function fillCategoryPick(current) {
+  const names = state.categories.map((c) => c.name);
+  if (current && !names.includes(current)) names.push(current);
+  names.sort((a, b) => a.localeCompare(b));
+  $("#category-pick").replaceChildren(
+    el("option", { value: "" }, "— No category —"),
+    ...names.map((n) => el("option", { value: n }, n)));
+  $("#category-pick").value = current;
+}
+
+let editing = null;
+function openEdit(book) {
+  editing = book;
+  const form = $("#edit-form");
+  for (const f of ["title", "author", "pub_date", "description"]) form.elements[f].value = book[f] || "";
+  fillCategoryPick(book.category || "");
+  $("#edit-dialog").showModal();
+}
+
+$("#edit-dialog").addEventListener("close", () => {
+  if ($("#edit-dialog").returnValue !== "save" || !editing) return;
+  const form = $("#edit-form");
+  const changes = {};
+  for (const f of ["title", "author", "pub_date", "description"]) changes[f] = form.elements[f].value;
+  changes.category = form.elements.category_pick.value;
+  updateBook(editing.id, changes);
+  editing = null;
+});
+
+async function uploadFiles(fileList) {
+  const files = [...fileList].filter((f) => /\.(epub|pdf)$/i.test(f.name));
+  if (!files.length) { showStatus("Only .epub and .pdf files can be added."); return; }
+  showStatus(`Adding ${files.length} ebook${files.length > 1 ? "s" : ""}…`);
+  const data = new FormData();
+  files.forEach((f) => data.append("files", f));
+  try {
+    const result = await api("/api/books", { method: "POST", body: data });
+    const lines = [`Added ${result.added.length} ebook${result.added.length === 1 ? "" : "s"}.`];
+    for (const s of result.skipped) lines.push(`Skipped ${s.name}: ${s.reason}`);
+    showStatus(lines.join("\n"));
+    setTimeout(() => { if (!result.skipped.length) showStatus(""); }, 4000);
+  } catch (e) {
+    showStatus("Upload failed: " + e.message);
+  }
+  refresh();
+}
+
+/* ---------- settings: categories ---------- */
+
+function settingsError(text) {
+  $("#settings-error").textContent = text || "";
+  $("#settings-error").hidden = !text;
+}
+
+function renderCategoryAdmin() {
+  const list = $("#category-admin");
+  if (!state.categories.length) {
+    list.replaceChildren(el("li", { class: "hint" }, "No categories yet. Add one above."));
+    return;
+  }
+  list.replaceChildren(...state.categories.map((cat) => {
+    const input = el("input", { value: cat.name, "aria-label": "Category name" });
+    const save = el("button", { type: "button", disabled: true }, "Rename");
+    input.addEventListener("input", () => { save.disabled = !input.value.trim() || input.value.trim() === cat.name; });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !save.disabled) { e.preventDefault(); save.click(); } });
+    save.addEventListener("click", () => categoryAction("/api/categories/rename", { name: cat.name, new_name: input.value }));
+    return el("li", {},
+      input,
+      el("span", { class: "count" }, `${cat.count} book${cat.count === 1 ? "" : "s"}`),
+      save,
+      el("button", {
+        type: "button",
+        onclick: () => {
+          const msg = cat.count
+            ? `Delete the category "${cat.name}"? Its ${cat.count} book${cat.count === 1 ? "" : "s"} will have no category.`
+            : `Delete the category "${cat.name}"?`;
+          if (confirm(msg)) categoryAction("/api/categories/delete", { name: cat.name });
+        },
+      }, "Delete"));
+  }));
+}
+
+async function categoryAction(url, body) {
+  try {
+    state.categories = await api(url, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    settingsError("");
+    renderCategoryAdmin();
+    refresh();
+    return true;
+  } catch (e) {
+    settingsError(e.message);
+    return false;
+  }
+}
+
+$("#settings-btn").addEventListener("click", async () => {
+  $("#settings-dialog").showModal();
+  const ok = await loadCategories();
+  settingsError(ok ? "" : "Could not load the categories. Restart the app (close its window, then start it again) and refresh this page.");
+  renderCategoryAdmin();
+});
+$("#settings-close").addEventListener("click", () => $("#settings-dialog").close());
+$("#category-add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = e.target.elements.name;
+  if (await categoryAction("/api/categories", { name: input.value })) input.value = "";
+  input.focus();
+});
+
+/* ---------- wiring ---------- */
+
+function syncControls() {
+  $("#sort").value = state.sort;
+  $("#group").value = state.group;
+  $("#layout").value = state.layout;
+  $("#format").value = state.format;
+  $("#order").textContent = state.sort === "title"
+    ? (state.order === "asc" ? "A to Z" : "Z to A")
+    : state.sort === "rating"
+      ? (state.order === "desc" ? "Most stars first" : "Fewest stars first")
+      : (state.order === "desc" ? "Newest first" : "Oldest first");
+}
+
+$("#sort").addEventListener("change", (e) => {
+  state.sort = e.target.value;
+  state.order = state.sort === "title" ? "asc" : "desc";
+  localStorage.setItem("sort", state.sort); localStorage.setItem("order", state.order);
+  syncControls(); loadBooks();
+});
+$("#order").addEventListener("click", () => {
+  state.order = state.order === "asc" ? "desc" : "asc";
+  localStorage.setItem("order", state.order);
+  syncControls(); loadBooks();
+});
+$("#format").addEventListener("change", (e) => {
+  state.format = e.target.value;
+  localStorage.setItem("format", state.format);
+  refresh();
+});
+$("#layout").addEventListener("change", (e) => {
+  state.layout = e.target.value;
+  localStorage.setItem("layout", state.layout);
+  render();
+});
+$("#group").addEventListener("change", (e) => {
+  state.group = e.target.value;
+  localStorage.setItem("group", state.group);
+  render();
+});
+let searchTimer;
+$("#search").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { state.q = e.target.value.trim(); loadBooks(); }, 200);
+});
+document.querySelectorAll(".sidebar a[data-view]").forEach((a) =>
+  a.addEventListener("click", (e) => { e.preventDefault(); setView(a.dataset.view); }));
+
+$("#upload-btn").addEventListener("click", () => $("#file-input").click());
+$("#file-input").addEventListener("change", (e) => { uploadFiles(e.target.files); e.target.value = ""; });
+
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => { if (e.dataTransfer.types.includes("Files")) { dragDepth++; $("#drop-overlay").hidden = false; } });
+window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("#drop-overlay").hidden = true; });
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault(); dragDepth = 0; $("#drop-overlay").hidden = true;
+  if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+});
+
+syncControls();
+api("/api/config").catch(() => null).then((config) => {
+  if (config) state.config = config;
+  $("#logout").hidden = !state.config.password;
+  refresh();
+});
