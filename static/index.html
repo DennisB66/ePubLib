@@ -108,16 +108,12 @@
     <ul id="category-admin" class="category-admin"></ul>
     </section>
     <section data-panel="update" class="settings" hidden>
-      <p>Installed version: <strong id="update-installed">…</strong></p>
-      <p class="hint">Checks <span id="update-repo"></span> on GitHub for a newer version. Your books, ratings, To Read list and settings are never changed by an update.</p>
-      <div><button type="button" id="update-check" class="primary">Check for updates</button></div>
+      <p>Installed version: <strong id="update-installed">…</strong>
+        <small class="muted">· from <a id="update-repo" target="_blank" rel="noopener"></a><span id="update-how"></span></small></p>
+      <div><button type="button" id="update-check">Check for updates</button></div>
       <div id="update-error" class="form-error" hidden></div>
-      <div id="update-result" hidden>
-        <p id="update-summary"></p>
-        <div id="update-notes" class="update-notes" hidden></div>
-        <div id="update-actions"></div>
-        <div id="update-versions"></div>
-      </div>
+      <div id="update-progress" hidden></div>
+      <div id="update-result" hidden></div>
     </section>
   </div>
 </dialog>

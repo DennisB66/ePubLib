@@ -485,8 +485,13 @@ const updateError = (text) => setMessage("#update-error", text);
 async function loadUpdateStatus() {
   try {
     update.status = await api("/api/update");
-    $("#update-installed").textContent = update.status.installed;
-    $("#update-repo").textContent = update.status.repo;
+    const s = update.status;
+    $("#update-installed").textContent = s.installed;
+    $("#update-repo").textContent = "github.com/" + s.repo;
+    $("#update-repo").href = `https://github.com/${s.repo}/releases`;
+    $("#update-how").textContent = s.can_install
+      ? " · updated by downloading the new files"
+      : " · read-only here, so updated by hand";
   } catch (e) {
     $("#update-installed").textContent = "unknown";
   }
@@ -515,24 +520,12 @@ $("#update-check").addEventListener("click", async () => {
   const button = $("#update-check");
   button.disabled = true;
   updateError("");
+  setMessage("#update-progress", "");
   $("#update-result").hidden = true;
   try {
     if (!update.status) await loadUpdateStatus();
     const info = await api("/api/update/check", { method: "POST" });
-    $("#update-summary").textContent = info.newer
-      ? `Version ${info.latest} is available (you have ${info.installed}).`
-      : `You have the newest version (${info.installed}). The newest on GitHub is ${info.latest}.`;
-    $("#update-notes").replaceChildren(info.notes ? renderMarkdown(info.notes) : "");
-    $("#update-notes").hidden = !(info.newer && info.notes);
-    const actions = [];
-    if (info.newer && update.status.can_install) {
-      actions.push(el("button", { type: "button", class: "primary", onclick: () => installUpdate(info) },
-        `Install ${info.latest}`));
-    } else if (info.newer) {
-      actions.push(...manualSteps(info));
-    }
-    $("#update-actions").replaceChildren(...actions);
-    renderVersionList(info);
+    $("#update-result").replaceChildren(...newestVersion(info), ...versionList(info));
     $("#update-result").hidden = false;
   } catch (e) {
     updateError(e.message);
@@ -540,6 +533,50 @@ $("#update-check").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+
+// The newest version in a box with its notes and Install button, or a line saying this is the newest.
+function newestVersion(info) {
+  if (!info.newer) {
+    return [el("p", { class: "muted" }, info.latest
+      ? `You have the latest version (${info.latest} is the newest on GitHub).`
+      : "You have the latest version: no versions are published on GitHub yet.")];
+  }
+  const canInstall = update.status.can_install;
+  return [el("div", { class: "update-box" },
+    el("p", {}, "Version ", el("strong", {}, info.latest), " is available."),
+    info.notes ? renderMarkdown(info.notes) : null,
+    canInstall
+      ? installButton({ tag: info.latest, state: "newer", self_updating: true }, `Install ${info.latest} and restart`, "primary")
+      : manualSteps(info),
+    canInstall
+      ? el("small", { class: "muted" }, "The replaced files are kept in update-backup first. Your books, ratings and To Read list aren't touched.")
+      : null)];
+}
+
+function versionList(info) {
+  const vs = info.versions || [];
+  if (vs.length < 2) return [];
+  const rows = vs.map((v) => {
+    const parts = [el("strong", {}, v.tag)];
+    if (v.state === "installed") {
+      parts.push(el("span", { class: "badge-inline on" }, "Installed"));
+    } else if (update.status.can_install) {
+      parts.push(v.state === "newer"
+        ? installButton(v, "Install", "primary")
+        : installButton(v, "Go back to this version", ""));
+      if (!v.self_updating) parts.push(el("small", { class: "muted" }, "can't update itself afterwards"));
+    }
+    return el("li", {}, parts);
+  });
+  return [
+    el("h3", {}, "All versions"),
+    el("p", { class: "muted" }, update.status.can_install
+      ? "Install any version, also an older one to go back. Your books, ratings and To Read list aren't touched. "
+      : "The versions published on GitHub. ",
+      el("a", { href: info.releases_url, target: "_blank", rel: "noopener" }, "What's in each version")),
+    el("ul", { class: "version-list" }, rows),
+  ];
+}
 
 // Release notes are written in Markdown on GitHub: show headings, lists, bold, italics and code.
 // Built from DOM nodes (never innerHTML), so nothing in the notes can run as code.
@@ -582,63 +619,48 @@ function renderMarkdown(md) {
   return el("div", { class: "release-notes" }, out);
 }
 
-function renderVersionList(info) {
-  const box = $("#update-versions");
-  const vs = info.versions || [];
-  if (!vs.length) { box.replaceChildren(); return; }
-  const rows = vs.map((v) => {
-    let action;
-    if (v.state === "installed") {
-      action = el("span", { class: "badge-installed" }, "Installed");
-    } else if (update.status.can_install) {
-      action = el("button", {
-        type: "button", class: v.state === "newer" ? "primary" : "",
-        onclick: () => installUpdate({ latest: v.tag, ref: v.tag, older: v.state === "older", self_updating: v.self_updating }),
-      }, v.state === "newer" ? "Install" : "Go back to this version");
-    }
-    return el("li", {},
-      el("div", { class: "version-head" },
-        el("strong", {}, v.tag),
-        v.date ? el("span", { class: "hint" }, formatDate(v.date)) : null,
-        el("span", { class: "grow" }),
-        !v.self_updating && v.state !== "installed" ? el("small", { class: "hint" }, "can't update itself afterwards") : null,
-        action),
-      v.notes ? el("details", {}, el("summary", {}, "What's new"), renderMarkdown(v.notes)) : null);
-  });
-  box.replaceChildren(
-    el("h3", {}, "All versions"),
-    el("p", { class: "hint" }, "Install any version, also an older one to go back. Your books, ratings and To Read list aren't touched. ",
-      el("a", { href: info.releases_url, target: "_blank", rel: "noopener" }, "Releases on GitHub")),
-    el("ul", { class: "version-list" }, rows));
+function installButton(v, label, cls) {
+  const button = el("button", { type: "button", class: cls }, label);
+  button.addEventListener("click", () => installUpdate(v, button));
+  return button;
 }
 
-async function installUpdate(info) {
-  const question = info.older
-    ? `Go back to version ${info.latest}? The app restarts afterwards. Your library isn't changed.` +
-      (info.self_updating ? "" : ` ${info.latest} has no update page, so to come back you'd have to copy the files of a newer version over it by hand.`)
-    : `Install version ${info.latest}? The app restarts afterwards. Your library isn't changed.`;
+async function installUpdate(v, button) {
+  const older = v.state === "older";
+  const question = older
+    ? `Go back to version ${v.tag}? The app restarts afterwards. Your library isn't changed.` +
+      (v.self_updating ? "" : ` ${v.tag} has no update page, so to come back you'd have to copy the files of a newer version over it by hand.`)
+    : `Install version ${v.tag}? The app restarts afterwards. Your library isn't changed.`;
   if (!confirm(question)) return;
   updateError("");
-  $("#update-actions").replaceChildren(el("p", {}, "Installing…"));
+  const buttons = [...document.querySelectorAll("#update-result button, #update-check")];
+  buttons.forEach((b) => { b.disabled = true; });
+  const label = button.textContent;
+  button.textContent = "Installing…";
   let result;
   try {
-    result = await sendJson("/api/update/install", { ref: info.ref });
+    result = await sendJson("/api/update/install", { ref: v.tag });
   } catch (e) {
-    $("#update-actions").replaceChildren();
+    buttons.forEach((b) => { b.disabled = false; });
+    button.textContent = label;
     updateError("The update failed: " + e.message);
     return;
   }
+  const progress = $("#update-progress");
   const lines = [el("p", {}, `Installed ${result.new} (${plural(result.changed.length, "file")} changed).`)];
-  if (result.backup) lines.push(el("p", { class: "hint" }, `The old files are kept in ${result.backup}.`));
+  if (result.backup) lines.push(el("p", { class: "muted" }, `The old files are kept in ${result.backup}.`));
   if (result.needs_build && update.status.docker) {
     lines.push(el("p", { class: "form-error" }, "This update changes requirements.txt or the Dockerfile: in Container Manager choose Action > Build to finish it."));
   }
+  $("#update-result").hidden = true;
+  progress.hidden = false;
   if (!result.restart) {
-    $("#update-actions").replaceChildren(...lines);
+    progress.replaceChildren(...lines);
+    buttons.forEach((b) => { b.disabled = false; });
     return;
   }
   const waiting = el("p", {}, "Restarting the app…");
-  $("#update-actions").replaceChildren(...lines, waiting);
+  progress.replaceChildren(el("div", { class: "update-box" }, ...lines, waiting));
   await new Promise((r) => setTimeout(r, 3000));
   for (let i = 0; i < 40; i++) {
     try {
@@ -651,7 +673,6 @@ async function installUpdate(info) {
   }
   waiting.textContent = "The app didn't come back by itself. Start it again (start.bat, or Start in Container Manager), then refresh this page.";
 }
-
 
 /* ---------- wiring ---------- */
 
