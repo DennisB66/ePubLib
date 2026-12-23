@@ -94,7 +94,11 @@
       <h2>Settings</h2>
       <button type="button" id="settings-close">Close</button>
     </div>
-    <h3>Categories</h3>
+    <nav class="settings-tabs" role="tablist">
+      <button type="button" role="tab" data-tab="categories" aria-selected="true">Categories</button>
+      <button type="button" role="tab" data-tab="update" aria-selected="false">Software update</button>
+    </nav>
+    <section data-panel="categories" class="settings">
     <p class="hint">These are the categories you can choose when you edit a book. Renaming a category to the name of another one merges them. Deleting a category keeps its books, without a category.</p>
     <form id="category-add" class="category-add">
       <input name="name" placeholder="New category" autocomplete="off">
@@ -102,6 +106,18 @@
     </form>
     <div id="settings-error" class="form-error" hidden></div>
     <ul id="category-admin" class="category-admin"></ul>
+    </section>
+    <section data-panel="update" class="settings" hidden>
+      <p>Installed version: <strong id="update-installed">…</strong></p>
+      <p class="hint">Checks <span id="update-repo"></span> on GitHub for a newer version. Your books, ratings, To Read list and settings are never changed by an update.</p>
+      <div><button type="button" id="update-check" class="primary">Check for updates</button></div>
+      <div id="update-error" class="form-error" hidden></div>
+      <div id="update-result" hidden>
+        <p id="update-summary"></p>
+        <pre id="update-notes" class="update-notes" hidden></pre>
+        <div id="update-actions"></div>
+      </div>
+    </section>
   </div>
 </dialog>
 

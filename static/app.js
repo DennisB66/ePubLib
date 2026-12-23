@@ -424,11 +424,131 @@ async function categoryAction(url, body) {
 
 $("#settings-btn").addEventListener("click", async () => {
   $("#settings-dialog").showModal();
+  showSettingsTab("categories");
   const ok = await loadCategories();
   settingsError(ok ? "" : "Could not load the categories. Restart the app (close its window, then start it again) and refresh this page.");
   renderCategoryAdmin();
 });
 $("#settings-close").addEventListener("click", () => $("#settings-dialog").close());
+
+/* ---------- settings: tabs ---------- */
+
+function showSettingsTab(name) {
+  for (const tab of document.querySelectorAll(".settings-tabs [data-tab]")) {
+    tab.setAttribute("aria-selected", String(tab.dataset.tab === name));
+  }
+  for (const panel of document.querySelectorAll("#settings-dialog [data-panel]")) {
+    panel.hidden = panel.dataset.panel !== name;
+  }
+  if (name === "update") loadUpdateStatus();
+}
+for (const tab of document.querySelectorAll(".settings-tabs [data-tab]")) {
+  tab.addEventListener("click", () => showSettingsTab(tab.dataset.tab));
+}
+
+/* ---------- settings: software update ---------- */
+
+const update = { status: null };
+
+function updateError(text) {
+  $("#update-error").textContent = text || "";
+  $("#update-error").hidden = !text;
+}
+
+async function loadUpdateStatus() {
+  try {
+    update.status = await api("/api/update");
+    $("#update-installed").textContent = update.status.installed;
+    $("#update-repo").textContent = update.status.repo;
+  } catch (e) {
+    $("#update-installed").textContent = "unknown";
+  }
+}
+
+function manualSteps(info) {
+  const zip = `https://github.com/${update.status.repo}/archive/${info.ref === "main" ? "refs/heads/main" : "refs/tags/" + info.ref}.zip`;
+  const items = update.status.docker
+    ? [
+        el("li", {}, "Download ", el("a", { href: zip, target: "_blank", rel: "noopener" }, "the new version"), " and unzip it."),
+        el("li", {}, "Copy its files over the app folder on the NAS, except docker-compose.yml (yours holds your password)."),
+        el("li", {}, "In Container Manager, Stop and Start the app (Action > Build if requirements.txt or the Dockerfile changed)."),
+        el("li", {}, "To install updates from this page instead: in your docker-compose.yml change the line ",
+          el("code", {}, "- ./:/app:ro"), " to ", el("code", {}, "- ./:/app"), " and choose Action > Build once."),
+      ]
+    : [
+        el("li", {}, "Download ", el("a", { href: zip, target: "_blank", rel: "noopener" }, "the new version"), " and unzip it."),
+        el("li", {}, "Copy its files over the app folder, then start the app again."),
+      ];
+  return [el("p", {}, "This copy can't be updated from this page because its app folder is read-only. Update by hand:"),
+    el("ol", { class: "update-steps" }, items)];
+}
+
+$("#update-check").addEventListener("click", async () => {
+  const button = $("#update-check");
+  button.disabled = true;
+  updateError("");
+  $("#update-result").hidden = true;
+  try {
+    if (!update.status) await loadUpdateStatus();
+    const info = await api("/api/update/check", { method: "POST" });
+    $("#update-summary").textContent = info.newer
+      ? `Version ${info.latest} is available (you have ${info.installed}).`
+      : `You have the newest version (${info.installed}). The newest on GitHub is ${info.latest}.`;
+    $("#update-notes").textContent = info.notes || "";
+    $("#update-notes").hidden = !(info.newer && info.notes);
+    const actions = [];
+    if (info.newer && update.status.can_install) {
+      actions.push(el("button", { type: "button", class: "primary", onclick: () => installUpdate(info) },
+        `Install ${info.latest}`));
+    } else if (info.newer) {
+      actions.push(...manualSteps(info));
+    }
+    if (info.url) actions.push(el("p", { class: "hint" }, el("a", { href: info.url, target: "_blank", rel: "noopener" }, "View on GitHub")));
+    $("#update-actions").replaceChildren(...actions);
+    $("#update-result").hidden = false;
+  } catch (e) {
+    updateError(e.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function installUpdate(info) {
+  if (!confirm(`Install version ${info.latest}? The app restarts afterwards. Your library isn't changed.`)) return;
+  updateError("");
+  $("#update-actions").replaceChildren(el("p", {}, "Installing…"));
+  let result;
+  try {
+    result = await api("/api/update/install", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: info.ref }),
+    });
+  } catch (e) {
+    $("#update-actions").replaceChildren();
+    updateError("The update failed: " + e.message);
+    return;
+  }
+  const lines = [el("p", {}, `Installed ${result.new} (${result.changed.length} file${result.changed.length === 1 ? "" : "s"} changed).`)];
+  if (result.backup) lines.push(el("p", { class: "hint" }, `The old files are kept in ${result.backup}.`));
+  if (result.needs_build && update.status.docker) {
+    lines.push(el("p", { class: "form-error" }, "This update changes requirements.txt or the Dockerfile: in Container Manager choose Action > Build to finish it."));
+  }
+  if (!result.restart) {
+    $("#update-actions").replaceChildren(...lines);
+    return;
+  }
+  const waiting = el("p", {}, "Restarting the app…");
+  $("#update-actions").replaceChildren(...lines, waiting);
+  await new Promise((r) => setTimeout(r, 3000));
+  for (let i = 0; i < 40; i++) {
+    try {
+      const res = await fetch("/api/update");
+      if (res.ok && (await res.json()).installed === result.new) { location.reload(); return; }
+      if (res.status === 401) { location.href = "/login"; return; }
+    } catch (e) { /* still restarting */ }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  waiting.textContent = "The app didn't come back by itself. Start it again (start.bat, or Start in Container Manager), then refresh this page.";
+}
 $("#category-add").addEventListener("submit", async (e) => {
   e.preventDefault();
   const input = e.target.elements.name;

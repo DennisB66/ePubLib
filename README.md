@@ -72,6 +72,27 @@ On the PC the same settings work as environment variables (`$env:EPUBLIB_BOOKS_D
 
 Everything lives in the `library` folder next to the app. On the PC, `library\data` holds `library.db` (the catalogue, ratings, categories and To Read list), `secret_key` (signs the login cookie when a password is set), and next to `data` are `books/` (the EPUB files, named `<last name> (<prefix>), <first name> (<year>) <title>.epub`, for example `Herbert, Frank (1965) Dune.epub` or `Berg (van der), Jan (2001) Title.epub`; the year is left out when unknown, and the file is renamed when you edit those details) and `covers/`. Back up that folder to back up your library. (Older versions kept those two files straight in `library`; the app moves them into `library\data` by itself.) To keep it somewhere else, set the `EPUBLIB_DATA` environment variable to another folder before starting; that folder then holds `library.db` and `secret_key` itself, as on the NAS. `EPUBLIB_PORT` changes the port (default 5000).
 
+## Software update
+
+**Settings > Software update** shows the installed version (from the `VERSION` file) and checks
+the DennisB66/ePubLib repository on GitHub for a newer release (or tag). Nothing is fetched until
+you click **Check for updates**.
+
+**Install** downloads that version and replaces only the app's own files (`*.py`, `static/`,
+`tests/`, `VERSION`, `requirements.txt`, `Dockerfile`, `README.md`). It never touches the
+library, `docker-compose.yml`, `.venv` or `start.bat`. The replaced files are first copied to
+`update-backup/<old version>-<time>/`. Then the app restarts by itself: `start.bat` starts it
+again (and installs new requirements), and Docker restarts the container.
+
+On the NAS the app folder is mounted read-only (`./:/app:ro`), so the page shows the steps to
+update by hand. To install from the page there too, change that line to `- ./:/app` and choose
+Action > Build once. If an update changes `requirements.txt` or the `Dockerfile`, choose
+Action > Build afterwards. If the repository is made private, the check says so and you update
+by hand.
+
+To publish a new version: raise the number in `VERSION`, push, and create a GitHub release
+named `v<number>`.
+
 ## For developers
 
 ```

@@ -8,7 +8,13 @@ if not exist ".venv\Scripts\python.exe" (
 )
 rem Installs anything new in requirements.txt (quick when everything is already there).
 ".venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -r requirements.txt || goto :error
+:run
 ".venv\Scripts\python.exe" app.py
+rem Code 3 means a software update was installed: install new requirements and start again.
+if errorlevel 3 if not errorlevel 4 (
+    ".venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -r requirements.txt
+    goto :run
+)
 goto :eof
 
 :nopython

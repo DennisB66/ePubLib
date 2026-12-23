@@ -109,3 +109,11 @@ button:disabled { opacity: .45; cursor: default; }
 /* Author groups inside a category group */
 details.group.level-2 { margin-left: 22px; }
 details.group.level-2 > .group-title { font-size: 14px; font-weight: 600; margin: 12px 0 8px; border-bottom-style: dashed; }
+
+.settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid #ccc; }
+.settings-tabs button { border: 1px solid transparent; border-bottom: none; background: none; border-radius: 6px 6px 0 0; padding: 6px 12px; cursor: pointer; }
+.settings-tabs button[aria-selected="true"] { border-color: #ccc; background: #fff; margin-bottom: -1px; font-weight: 600; }
+.settings section p { margin: 0; }
+.update-notes { white-space: pre-wrap; max-height: 200px; overflow: auto; background: #f6f6f6; padding: 8px; border-radius: 6px; margin: 0; font: inherit; }
+.update-steps { margin: 0; padding-left: 20px; }
+.settings[hidden] { display: none; }

@@ -8,11 +8,13 @@ environment variable (as in Docker) that folder holds the database and the other
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -20,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from flask import Flask, abort, g, jsonify, redirect, request, send_from_directory, session
 
 from epub_meta import EpubError, read_epub
+import updater
 
 
 def read_pdf(path):
@@ -181,7 +184,7 @@ DATA_FILES = ("library.db", "library.db-journal", "secret_key")
 
 
 def move_into_data_folder(root_dir, data_dir):
-    """Earlier versions kept the database and the login key straight in the library folder.
+    r"""Earlier versions kept the database and the login key straight in the library folder.
     Move them into library\data once. If library\data already has a database, nothing is
     moved and the app stops, so it never picks the wrong one or starts with an empty library."""
     old_db, new_db = os.path.join(root_dir, "library.db"), os.path.join(data_dir, "library.db")
@@ -409,6 +412,40 @@ def create_app(data_dir=None):
     @app.get("/api/config")
     def config():
         return jsonify(password=bool(password), open_in_app=open_in_app_enabled)
+
+    # ----- Software update (Settings > Software update) -----
+    in_docker = os.path.exists("/.dockerenv")
+
+    @app.get("/api/update")
+    def update_status():
+        return jsonify(installed=updater.installed_version(), can_install=updater.can_install(),
+                       docker=in_docker, repo=updater.REPO)
+
+    @app.post("/api/update/check")
+    def update_check():
+        try:
+            return jsonify(updater.check())
+        except updater.UpdateError as e:
+            return jsonify(error=str(e)), 502
+
+    @app.post("/api/update/install")
+    def update_install():
+        ref = str((request.get_json(silent=True) or {}).get("ref", "")).strip()
+        if not re.fullmatch(r"[\w.\-]{1,50}", ref):
+            return jsonify(error="Unknown version"), 400
+        try:
+            result = updater.install(ref)
+        except updater.UpdateError as e:
+            return jsonify(error=str(e)), 409
+        except OSError as e:
+            return jsonify(error="The update stopped halfway (%s). The old files are in %s."
+                           % (e, updater.BACKUP_DIR_NAME)), 500
+        # Restart to load the new code: Docker starts the container again by itself, and
+        # start.bat starts the app again when it ends with code 3.
+        result["restart"] = bool(result["changed"]) and app.config.get("UPDATE_RESTART", True)
+        if result["restart"]:
+            threading.Timer(1.5, os._exit, args=(3,)).start()
+        return jsonify(result)
 
     @app.get("/")
     def index():

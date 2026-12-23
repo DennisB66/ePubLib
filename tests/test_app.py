@@ -13,6 +13,12 @@ PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08
        b"\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
 
 
+def fixed_writestr(z, name, data):
+    # A fixed date makes the same book give the same bytes, whatever the clock says.
+    z.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
+
+
+
 def make_epub(title="A Book", author="Jane Doe", subject="Fiction", date="2001-05-12", cover=True, epub3=True):
     meta_cover = "" if epub3 else '<meta name="cover" content="cov"/>'
     props = ' properties="cover-image"' if epub3 else ""
@@ -33,15 +39,15 @@ def make_epub(title="A Book", author="Jane Doe", subject="Fiction", date="2001-0
 </package>"""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("mimetype", "application/epub+zip")
-        z.writestr("META-INF/container.xml", """<?xml version="1.0"?>
+        fixed_writestr(z, "mimetype", "application/epub+zip")
+        fixed_writestr(z, "META-INF/container.xml", """<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
 </container>""")
-        z.writestr("OEBPS/content.opf", opf)
-        z.writestr("OEBPS/c1.xhtml", "<html><body><p>Hi</p></body></html>")
+        fixed_writestr(z, "OEBPS/content.opf", opf)
+        fixed_writestr(z, "OEBPS/c1.xhtml", "<html><body><p>Hi</p></body></html>")
         if cover:
-            z.writestr("OEBPS/images/cover.png", PNG)
+            fixed_writestr(z, "OEBPS/images/cover.png", PNG)
     return buf.getvalue()
 
 
@@ -448,3 +454,75 @@ def test_default_library_moves_database_into_data(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="both"):
         create_app()
     assert (old / "library.db").read_bytes() == b"x"
+
+
+def fake_github(files, release=None, tags=(), exists=True):
+    import json
+    import updater
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in files.items():
+            zf.writestr("DennisB66-ePubLib-abc123/" + name, content)
+
+    def get(url, timeout=20):
+        if url == updater.API:
+            return b"{}" if exists else None
+        if url.endswith("/releases/latest"):
+            return json.dumps(release).encode() if release else None
+        if "/tags" in url:
+            return json.dumps([{"name": t} for t in tags]).encode()
+        if "/zipball/" in url:
+            return buf.getvalue()
+        return None
+    return get
+
+
+def test_update_check_and_install(tmp_path):
+    import updater
+    (tmp_path / "VERSION").write_text("0.2\n")
+    (tmp_path / "app.py").write_text("old app")
+    (tmp_path / "docker-compose.yml").write_text('EPUBLIB_PASSWORD: "secret"')
+    (tmp_path / "library").mkdir()
+    (tmp_path / "library" / "library.db").write_text("db")
+    get = fake_github({}, release={"tag_name": "v0.3", "body": "New things", "html_url": "u"})
+    info = updater.check(str(tmp_path), get)
+    assert info["newer"] and info["latest"] == "v0.3" and info["notes"] == "New things"
+    assert not updater.check(str(tmp_path), fake_github({}, tags=["v0.1", "v0.2"]))["newer"]
+    assert updater.check(str(tmp_path), fake_github({}, tags=["v0.1", "v0.10", "v0.9"]))["latest"] == "v0.10"
+    with pytest.raises(updater.UpdateError, match="private"):
+        updater.check(str(tmp_path), fake_github({}, exists=False))
+    with pytest.raises(updater.UpdateError, match="No version"):
+        updater.check(str(tmp_path), fake_github({}))
+
+    get = fake_github({
+        "VERSION": "0.3\n", "app.py": "new app", "static/app.js": "js", "requirements.txt": "flask",
+        "docker-compose.yml": 'EPUBLIB_PASSWORD: ""', "library/library.db": "empty",
+        "start.bat": "new bat", "../evil.py": "x", "other/thing.txt": "x",
+    })
+    result = updater.install("v0.3", str(tmp_path), get)
+    assert (tmp_path / "app.py").read_text() == "new app"
+    assert (tmp_path / "static" / "app.js").read_text() == "js"
+    assert updater.installed_version(str(tmp_path)) == "0.3" and result["new"] == "0.3"
+    assert result["needs_build"]
+    # Never touched: the password file, the library, start.bat, unknown folders.
+    assert (tmp_path / "docker-compose.yml").read_text() == 'EPUBLIB_PASSWORD: "secret"'
+    assert (tmp_path / "library" / "library.db").read_text() == "db"
+    assert not (tmp_path / "start.bat").exists() and not (tmp_path / "other").exists()
+    assert not (tmp_path.parent / "evil.py").exists()
+    backup = result["backup"]
+    assert open(os.path.join(backup, "app.py")).read() == "old app"
+    # Something that isn't ePubLib is refused without changing anything.
+    with pytest.raises(updater.UpdateError, match="doesn't look like"):
+        updater.install("v9", str(tmp_path), fake_github({"README.md": "hi"}))
+    assert (tmp_path / "app.py").read_text() == "new app"
+
+
+def test_update_api(client, monkeypatch):
+    import updater
+    assert client.get("/api/update").get_json()["installed"]
+    monkeypatch.setattr(updater, "check", lambda: (_ for _ in ()).throw(updater.UpdateError("offline")))
+    res = client.post("/api/update/check")
+    assert res.status_code == 502 and res.get_json()["error"] == "offline"
+    assert client.post("/api/update/install", json={"ref": "../x"}).status_code == 400
+    monkeypatch.setattr(updater, "install", lambda ref: dict(old="0.2", new="0.3", changed=[], backup="", needs_build=False))
+    assert client.post("/api/update/install", json={"ref": "v0.3"}).get_json()["restart"] is False
