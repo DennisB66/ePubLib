@@ -10,13 +10,13 @@
   body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
   .login { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px; width: min(360px, 92vw);
     display: flex; flex-direction: column; gap: 12px; }
-  .login h1 { margin: 0; color: var(--accent); font-size: 22px; }
+  .login h1 { margin: 0; color: var(--title); font-size: 22px; letter-spacing: -0.02em; }
   .login label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 </style>
 </head>
 <body>
 <form class="login" method="post" action="/login">
-  <h1>ePubLib</h1>
+  <h1>ePub<span class="title-accent">Lib</span></h1>
   <label>Password <input type="password" name="password" autofocus required autocomplete="current-password"></label>
   <p id="wrong" class="form-error" hidden>That password is not right.</p>
   <button class="primary">Log in</button>

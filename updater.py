@@ -61,43 +61,46 @@ def _get(url, timeout=20):
         raise UpdateError("Could not reach GitHub (%s). Is this device online?" % getattr(e, "reason", e))
 
 
-def latest(get=_get):
-    """The newest published version: the latest release, else the highest tag, else the
-    VERSION file on the main branch. Returns dict(version, ref, notes, url) or raises."""
+# Versions before this one have no update page, so they can't update themselves afterwards.
+SELF_UPDATING_FROM = (0, 2)
+
+
+def versions(get=_get):
+    """All published versions, newest first: releases (with their notes and date) and any tag
+    without a release. Each is dict(tag, name, date, notes, url)."""
     if get(API) is None:
         raise UpdateError("The repository %s can't be found. If it was made private, the app "
                           "can't check for updates; make it public again or update by hand." % REPO)
-    data = get(API + "/releases/latest")
-    if data:
-        rel = json.loads(data)
-        return dict(version=rel.get("tag_name", ""), ref=rel.get("tag_name", ""),
-                    notes=(rel.get("body") or "").strip(), url=rel.get("html_url", ""))
+    found = {}
+    data = get(API + "/releases?per_page=100")
+    for rel in json.loads(data) if data else []:
+        if rel.get("draft") or not rel.get("tag_name"):
+            continue
+        tag = rel["tag_name"]
+        found[tag] = dict(tag=tag, name=rel.get("name") or tag, date=(rel.get("published_at") or "")[:10],
+                          notes=(rel.get("body") or "").strip(), url=rel.get("html_url", ""))
     data = get(API + "/tags?per_page=100")
-    tags = [t["name"] for t in json.loads(data)] if data else []
-    if tags:
-        tag = max(tags, key=version_key)
-        return dict(version=tag, ref=tag, notes="", url="https://github.com/%s/tree/%s" % (REPO, tag))
-    data = get(API + "/contents/VERSION?ref=main")
-    if data:
-        info = json.loads(data)
-        text = _get_raw(info.get("download_url"), get)
-        if text:
-            return dict(version=text, ref="main", notes="", url="https://github.com/%s" % REPO)
-    raise UpdateError("No version has been published on GitHub yet.")
-
-
-def _get_raw(url, get):
-    if not url:
-        return ""
-    data = get(url)
-    return data.decode("utf-8", "replace").strip() if data else ""
+    for t in json.loads(data) if data else []:
+        found.setdefault(t["name"], dict(tag=t["name"], name=t["name"], date="", notes="",
+                                         url="https://github.com/%s/tree/%s" % (REPO, t["name"])))
+    out = [v for v in found.values() if re.search(r"\d", v["tag"])]
+    for v in out:
+        v["self_updating"] = version_key(v["tag"]) >= SELF_UPDATING_FROM
+    return sorted(out, key=lambda v: version_key(v["tag"]), reverse=True)
 
 
 def check(base_dir=BASE_DIR, get=_get):
     mine = installed_version(base_dir)
-    new = latest(get)
-    return dict(installed=mine, latest=new["version"], ref=new["ref"], notes=new["notes"],
-                url=new["url"], newer=version_key(new["version"]) > version_key(mine))
+    vs = versions(get)
+    if not vs:
+        raise UpdateError("No version has been published on GitHub yet.")
+    for v in vs:
+        cmp = (version_key(v["tag"]) > version_key(mine)) - (version_key(v["tag"]) < version_key(mine))
+        v["state"] = {1: "newer", 0: "installed", -1: "older"}[cmp]
+    newest = vs[0]
+    return dict(installed=mine, latest=newest["tag"], ref=newest["tag"], notes=newest["notes"],
+                url=newest["url"], newer=newest["state"] == "newer", versions=vs,
+                releases_url="https://github.com/%s/releases" % REPO)
 
 
 def _allowed(rel):
@@ -132,8 +135,11 @@ def install(ref, base_dir=BASE_DIR, get=_get):
         rel = info.filename.split("/", 1)[1]
         if _allowed(rel):
             files[rel] = zf.read(info)
-    if "app.py" not in files or "VERSION" not in files:
+    if "app.py" not in files:
         raise UpdateError("The download doesn't look like ePubLib. Nothing was changed.")
+    if "VERSION" not in files:
+        # Versions before 0.2 had no VERSION file: record which one this is.
+        files["VERSION"] = (ref.lstrip("vV") + "\n").encode()
     old_version = installed_version(base_dir)
     changed = [rel for rel, content in sorted(files.items()) if _differs(base_dir, rel, content)]
     backup = os.path.join(base_dir, BACKUP_DIR_NAME,

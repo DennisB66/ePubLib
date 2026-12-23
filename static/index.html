@@ -9,7 +9,7 @@
 </head>
 <body>
 <header class="topbar">
-  <h1>ePubLib</h1>
+  <h1>ePub<span class="title-accent">Lib</span></h1>
   <input id="search" type="search" placeholder="Search title, author, category" title="Search by title, author or category">
   <label>Type
     <select id="format">
@@ -114,8 +114,9 @@
       <div id="update-error" class="form-error" hidden></div>
       <div id="update-result" hidden>
         <p id="update-summary"></p>
-        <pre id="update-notes" class="update-notes" hidden></pre>
+        <div id="update-notes" class="update-notes" hidden></div>
         <div id="update-actions"></div>
+        <div id="update-versions"></div>
       </div>
     </section>
   </div>

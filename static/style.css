@@ -1,6 +1,8 @@
 :root {
   --bg: #f6f5f2; --panel: #fff; --text: #1f2328; --muted: #6a6f76;
-  --line: #e3e1dc; --accent: #2f6f5e; --accent-text: #fff; --star: #e0a100;
+  --line: #e3e1dc; --accent: #2f6f5e;
+  /* Background and title colours shared with SumCast. */
+  --title: #1d1c1a; --title-accent: #c2410c; --accent-text: #fff; --star: #e0a100;
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.4 system-ui, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
@@ -10,18 +12,19 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 input, select, textarea { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--panel); }
 
 .topbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 12px 20px;
-  background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
-.topbar h1 { font-size: 20px; margin: 0 10px 0 0; color: var(--accent); }
+  background: var(--bg); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+.topbar h1 { font-size: 20px; margin: 0 10px 0 0; color: var(--title); letter-spacing: -0.02em; }
+h1 .title-accent { color: var(--title-accent); }
 .topbar #search { flex: 1; min-width: 140px; }
 .topbar label { color: var(--muted); display: flex; gap: 6px; align-items: center; }
 
 .layout { display: grid; grid-template-columns: 240px 1fr; min-height: calc(100vh - 60px); }
-.sidebar { padding: 16px; border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto; }
+.sidebar { padding: 16px; border-right: 1px solid var(--line); background: var(--bg); overflow-y: auto; }
 .sidebar h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 20px 0 6px; }
 .sidebar ul { list-style: none; margin: 0; padding: 0; }
 .sidebar a { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 6px;
   color: inherit; text-decoration: none; }
-.sidebar a:hover { background: var(--bg); }
+.sidebar a:hover { background: var(--line); }
 .sidebar a.active { background: var(--accent); color: var(--accent-text); }
 .sidebar a span { color: inherit; opacity: .7; }
 
@@ -114,6 +117,24 @@ details.group.level-2 > .group-title { font-size: 14px; font-weight: 600; margin
 .settings-tabs button { border: 1px solid transparent; border-bottom: none; background: none; border-radius: 6px 6px 0 0; padding: 6px 12px; cursor: pointer; }
 .settings-tabs button[aria-selected="true"] { border-color: #ccc; background: #fff; margin-bottom: -1px; font-weight: 600; }
 .settings section p { margin: 0; }
-.update-notes { white-space: pre-wrap; max-height: 200px; overflow: auto; background: #f6f6f6; padding: 8px; border-radius: 6px; margin: 0; font: inherit; }
+.update-notes { max-height: 240px; overflow: auto; }
 .update-steps { margin: 0; padding-left: 20px; }
 .settings[hidden] { display: none; }
+.version-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; max-height: 320px; overflow-y: auto; }
+.version-list > li { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.version-list > li:last-child { border-bottom: 0; }
+.version-head { display: flex; align-items: center; gap: 10px; }
+.version-head .grow { flex: 1; }
+.version-list details { margin-top: 4px; }
+.version-list summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.version-list .update-notes { margin-top: 4px; }
+.badge-installed { background: var(--accent); color: var(--accent-text); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+#update-versions { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+#update-versions h3 { margin: 0; }
+.version-head button { white-space: nowrap; }
+.release-notes { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; margin-top: 4px; font-size: 14px; }
+.release-notes h4 { margin: 8px 0 4px; font-size: 14px; }
+.release-notes p { margin: 4px 0; }
+.release-notes ul { margin: 4px 0; padding-left: 20px; list-style: disc; }
+.release-notes code { background: var(--bg); border-radius: 4px; padding: 0 4px; font-size: 13px; }
+.update-notes .release-notes { margin: 0; }

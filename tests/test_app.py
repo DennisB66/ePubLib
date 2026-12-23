@@ -458,7 +458,8 @@ def test_default_library_moves_database_into_data(tmp_path, monkeypatch):
     assert (old / "library.db").read_bytes() == b"x"
 
 
-def fake_github(files, release=None, tags=(), exists=True):
+def fake_github(files, releases=(), tags=(), exists=True):
+    """A stand-in for the GitHub API: `releases` is a list of release dicts, `tags` tag names."""
     import json
     import updater
     buf = io.BytesIO()
@@ -469,8 +470,8 @@ def fake_github(files, release=None, tags=(), exists=True):
     def get(url, timeout=20):
         if url == updater.API:
             return b"{}" if exists else None
-        if url.endswith("/releases/latest"):
-            return json.dumps(release).encode() if release else None
+        if "/releases" in url:
+            return json.dumps(list(releases)).encode()
         if "/tags" in url:
             return json.dumps([{"name": t} for t in tags]).encode()
         if "/zipball/" in url:
@@ -486,9 +487,10 @@ def test_update_check_and_install(tmp_path):
     (tmp_path / "docker-compose.yml").write_text('EPUBLIB_PASSWORD: "secret"')
     (tmp_path / "library").mkdir()
     (tmp_path / "library" / "library.db").write_text("db")
-    get = fake_github({}, release={"tag_name": "v0.3", "body": "New things", "html_url": "u"})
+    get = fake_github({}, releases=[{"tag_name": "v0.3", "body": "New things", "html_url": "u"}])
     info = updater.check(str(tmp_path), get)
     assert info["newer"] and info["latest"] == "v0.3" and info["notes"] == "New things"
+    assert info["releases_url"] == "https://github.com/%s/releases" % updater.REPO
     assert not updater.check(str(tmp_path), fake_github({}, tags=["v0.1", "v0.2"]))["newer"]
     assert updater.check(str(tmp_path), fake_github({}, tags=["v0.1", "v0.10", "v0.9"]))["latest"] == "v0.10"
     with pytest.raises(updater.UpdateError, match="private"):
@@ -517,6 +519,53 @@ def test_update_check_and_install(tmp_path):
     with pytest.raises(updater.UpdateError, match="doesn't look like"):
         updater.install("v9", str(tmp_path), fake_github({"README.md": "hi"}))
     assert (tmp_path / "app.py").read_text() == "new app"
+
+
+def test_update_versions_list():
+    import updater
+    releases = [
+        {"tag_name": "v0.2", "name": "v0.2", "body": " Update page \n", "html_url": "u2",
+         "published_at": "2026-12-23T14:27:01Z"},
+        {"tag_name": "v0.10", "name": "", "body": None, "published_at": "2027-02-01T08:00:00Z"},
+        {"tag_name": "v0.4", "draft": True, "body": "not yet"},
+        {"tag_name": "", "body": "no tag"},
+    ]
+    vs = updater.versions(fake_github({}, releases=releases, tags=["v0.2", "v0.1", "latest"]))
+    # Newest first by number (0.10 after 0.9), drafts and tags without a number left out.
+    assert [v["tag"] for v in vs] == ["v0.10", "v0.2", "v0.1"]
+    v010, v02, v01 = vs
+    assert v010["name"] == "v0.10" and v010["notes"] == "" and v010["date"] == "2027-02-01"
+    assert (v02["notes"], v02["date"], v02["url"]) == ("Update page", "2026-12-23", "u2")
+    # A tag without a release still shows, with a link to its files.
+    assert v01["date"] == "" and v01["url"].endswith("/tree/v0.1")
+    # Only versions from 0.2 on have the update page, so they can update themselves later.
+    assert [v["self_updating"] for v in vs] == [True, True, False]
+    assert updater.versions(fake_github({})) == []
+
+
+def test_update_check_marks_each_version(tmp_path):
+    import updater
+    (tmp_path / "VERSION").write_text("0.2\n")
+    info = updater.check(str(tmp_path), fake_github({}, tags=["v0.1", "v0.2", "v0.2.1"]))
+    assert info["installed"] == "0.2" and info["latest"] == info["ref"] == "v0.2.1" and info["newer"]
+    assert [(v["tag"], v["state"]) for v in info["versions"]] == [
+        ("v0.2.1", "newer"), ("v0.2", "installed"), ("v0.1", "older")]
+    (tmp_path / "VERSION").write_text("0.2.1\n")
+    info = updater.check(str(tmp_path), fake_github({}, tags=["v0.1", "v0.2", "v0.2.1"]))
+    assert not info["newer"] and info["versions"][0]["state"] == "installed"
+
+
+def test_update_install_old_version_without_version_file(tmp_path):
+    import updater
+    (tmp_path / "VERSION").write_text("0.2\n")
+    (tmp_path / "app.py").write_text("0.2 app")
+    result = updater.install("v0.1", str(tmp_path), fake_github({"app.py": "0.1 app"}))
+    # v0.1 had no VERSION file: the version installed is taken from the tag.
+    assert updater.installed_version(str(tmp_path)) == "0.1" and result["old"] == "0.2"
+    assert sorted(result["changed"]) == ["VERSION", "app.py"] and not result["needs_build"]
+    # Installing the same version again changes nothing and makes no backup.
+    again = updater.install("v0.1", str(tmp_path), fake_github({"app.py": "0.1 app"}))
+    assert again["changed"] == [] and again["backup"] == ""
 
 
 def test_update_api(client, monkeypatch):

@@ -494,7 +494,7 @@ $("#update-check").addEventListener("click", async () => {
     $("#update-summary").textContent = info.newer
       ? `Version ${info.latest} is available (you have ${info.installed}).`
       : `You have the newest version (${info.installed}). The newest on GitHub is ${info.latest}.`;
-    $("#update-notes").textContent = info.notes || "";
+    $("#update-notes").replaceChildren(info.notes ? renderMarkdown(info.notes) : "");
     $("#update-notes").hidden = !(info.newer && info.notes);
     const actions = [];
     if (info.newer && update.status.can_install) {
@@ -503,8 +503,8 @@ $("#update-check").addEventListener("click", async () => {
     } else if (info.newer) {
       actions.push(...manualSteps(info));
     }
-    if (info.url) actions.push(el("p", { class: "hint" }, el("a", { href: info.url, target: "_blank", rel: "noopener" }, "View on GitHub")));
     $("#update-actions").replaceChildren(...actions);
+    renderVersionList(info);
     $("#update-result").hidden = false;
   } catch (e) {
     updateError(e.message);
@@ -513,8 +513,83 @@ $("#update-check").addEventListener("click", async () => {
   }
 });
 
+// Release notes are written in Markdown on GitHub: show headings, lists, bold, italics and code.
+// Built from DOM nodes (never innerHTML), so nothing in the notes can run as code.
+function inlineMarkdown(text) {
+  const parts = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    const t = m[0];
+    if (t.startsWith("**")) parts.push(el("strong", {}, t.slice(2, -2)));
+    else if (t.startsWith("`")) parts.push(el("code", {}, t.slice(1, -1)));
+    else parts.push(el("em", {}, t.slice(1, -1)));
+    last = m.index + t.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function renderMarkdown(md) {
+  const out = [];
+  let list = null;
+  for (const raw of md.replace(/\r/g, "").split("\n")) {
+    const line = raw.trim();
+    const item = line.match(/^[-*+]\s+(.*)$/);
+    if (item) {
+      if (!list) { list = el("ul"); out.push(list); }
+      list.append(el("li", {}, inlineMarkdown(item[1])));
+      continue;
+    }
+    if (list && raw.match(/^\s{2,}\S/) && list.lastChild) {   // a list item continued on the next line
+      list.lastChild.append(" ", ...inlineMarkdown(line));
+      continue;
+    }
+    list = null;
+    const head = line.match(/^#{1,6}\s+(.*)$/);
+    if (head) out.push(el("h4", {}, inlineMarkdown(head[1])));
+    else if (line) out.push(el("p", {}, inlineMarkdown(line)));
+  }
+  return el("div", { class: "release-notes" }, out);
+}
+
+function renderVersionList(info) {
+  const box = $("#update-versions");
+  const vs = info.versions || [];
+  if (!vs.length) { box.replaceChildren(); return; }
+  const rows = vs.map((v) => {
+    let action;
+    if (v.state === "installed") {
+      action = el("span", { class: "badge-installed" }, "Installed");
+    } else if (update.status.can_install) {
+      action = el("button", {
+        type: "button", class: v.state === "newer" ? "primary" : "",
+        onclick: () => installUpdate({ latest: v.tag, ref: v.tag, older: v.state === "older", self_updating: v.self_updating }),
+      }, v.state === "newer" ? "Install" : "Go back to this version");
+    }
+    return el("li", {},
+      el("div", { class: "version-head" },
+        el("strong", {}, v.tag),
+        v.date ? el("span", { class: "hint" }, formatDate(v.date)) : null,
+        el("span", { class: "grow" }),
+        !v.self_updating && v.state !== "installed" ? el("small", { class: "hint" }, "can't update itself afterwards") : null,
+        action),
+      v.notes ? el("details", {}, el("summary", {}, "What's new"), renderMarkdown(v.notes)) : null);
+  });
+  box.replaceChildren(
+    el("h3", {}, "All versions"),
+    el("p", { class: "hint" }, "Install any version, also an older one to go back. Your books, ratings and To Read list aren't touched. ",
+      el("a", { href: info.releases_url, target: "_blank", rel: "noopener" }, "Releases on GitHub")),
+    el("ul", { class: "version-list" }, rows));
+}
+
 async function installUpdate(info) {
-  if (!confirm(`Install version ${info.latest}? The app restarts afterwards. Your library isn't changed.`)) return;
+  const question = info.older
+    ? `Go back to version ${info.latest}? The app restarts afterwards. Your library isn't changed.` +
+      (info.self_updating ? "" : ` ${info.latest} has no update page, so to come back you'd have to copy the files of a newer version over it by hand.`)
+    : `Install version ${info.latest}? The app restarts afterwards. Your library isn't changed.`;
+  if (!confirm(question)) return;
   updateError("");
   $("#update-actions").replaceChildren(el("p", {}, "Installing…"));
   let result;
@@ -542,7 +617,8 @@ async function installUpdate(info) {
   for (let i = 0; i < 40; i++) {
     try {
       const res = await fetch("/api/update");
-      if (res.ok && (await res.json()).installed === result.new) { location.reload(); return; }
+      // A version without an update page answers 404 once it runs.
+      if (res.status === 404 || (res.ok && (await res.json()).installed === result.new)) { location.reload(); return; }
       if (res.status === 401) { location.href = "/login"; return; }
     } catch (e) { /* still restarting */ }
     await new Promise((r) => setTimeout(r, 2000));

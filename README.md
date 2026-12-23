@@ -90,6 +90,8 @@ Action > Build once. If an update changes `requirements.txt` or the `Dockerfile`
 Action > Build afterwards. If the repository is made private, the check says so and you update
 by hand.
 
+The page also lists **all versions** (releases and tags) with their release notes. Any of them can be installed, also an older one to go back; versions before 0.2 have no update page, so after going back to one of those you update by hand.
+
 To publish a new version: raise the number in `VERSION`, push, and create a GitHub release
 named `v<number>`.
 
