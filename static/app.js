@@ -373,6 +373,13 @@ function openEdit(book) {
   $("#edit-dialog").showModal();
 }
 
+// Enter saves. Without this the browser would use the first button, Cancel. In the
+// description field Enter still starts a new line.
+$("#edit-form").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing || e.shiftKey || e.target.tagName === "TEXTAREA" || e.target.tagName === "BUTTON") return;
+  e.preventDefault();
+  $("#edit-form").requestSubmit($("#edit-form button[value=save]"));
+});
 $("#edit-dialog").addEventListener("close", () => {
   if ($("#edit-dialog").returnValue !== "save" || !editing) return;
   const form = $("#edit-form");
